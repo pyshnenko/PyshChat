@@ -1,0 +1,16 @@
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const source=readFileSync(new URL('../android/app/src/main/java/com/pyshchat/History.kt',import.meta.url),'utf8');
+const [schema,insert,ack]=Array.from(source.matchAll(/db\.execSQL\("([^"]+)"/g),m=>m[1]);
+const db=new DatabaseSync(':memory:');
+db.exec(schema);
+const add=db.prepare(insert);
+add.run('room','B:1','hello',0);
+add.run('room','B:1','duplicate',0);
+assert.deepEqual([...db.prepare('select data from chat').iterate()].map(r=>r.data),['hello']);
+db.prepare(ack).run(17,'hello','room','B:1');
+add.run('room','B:1','duplicate',0);
+assert.equal(db.prepare('select max(seq) as cursor from chat').get().cursor,17);
+assert.equal(db.prepare('select count(*) as n from chat').get().n,1);
+console.log('SQLite deduplication and acknowledgement OK');

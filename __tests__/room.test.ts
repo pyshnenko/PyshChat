@@ -1,0 +1,78 @@
+import { RoomServer } from '../src/server';
+import { incoming, joinResult, nextBatch, retry } from '../src/client';
+import { invitation } from '../src/protocol';
+const peer = 'a'.repeat(64);
+const attempt = '01234567-1234-4321-8765-0123456789ab';
+const join = { v: 1, op: 'JOIN', attempt, name: 'B' };
+const text = {
+  messageId: attempt,
+  text: 'Привет',
+  sender: 'fake',
+  name: 'fake',
+};
+const sync = { ...join, op: 'SYNC', after: 0, message: text };
+const file = { ...text, size: 524288000, version: peer };
+const get = {
+  ...join,
+  op: 'GET',
+  key: peer + ':' + attempt,
+  version: peer,
+  pos: 32,
+};
+test('approval is bound to the TLS peer and attempt, for every operation', () => {
+  const s = new RoomServer();
+  const handle = (req: object) => s.handle(peer, req, '123', false);
+  handle(join);
+  for (const req of [sync, get, { ...join, op: 'PUT', message: file }])
+    expect(() => handle(req)).toThrow();
+  s.decide(peer, attempt, false, true);
+  expect(handle(join)).toMatchObject({
+    reply: { state: 'denied', remember: false },
+  });
+  expect(() => handle(sync)).toThrow();
+  const next = attempt.replace('0', '1');
+  handle({ ...join, attempt: next });
+  expect(() => s.decide(peer, attempt, true, true)).toThrow();
+  s.decide(peer, next, true, false);
+  expect(handle({ ...sync, attempt: next })).toMatchObject({
+    message: { sender: peer, name: 'B' },
+  });
+  expect(() => handle(get)).toThrow();
+  expect(handle({ ...get, attempt: next })).toMatchObject({ pos: 32 });
+  s.revoke(peer);
+  expect(() => handle({ ...get, attempt: next })).toThrow();
+});
+test('remembered peer reconnects; malformed packets fail closed', () => {
+  const s = new RoomServer();
+  s.handle(peer, join, '123', true);
+  expect(s.handle(peer, sync, '123', true)).toMatchObject({ op: 'SYNC' });
+  for (const bad of [
+    { v: 2 },
+    { after: -1 },
+    { message: file },
+    { message: { ...text, text: 'x'.repeat(3001) } },
+  ]) {
+    expect(() => s.handle(peer, { ...sync, ...bad }, '123', true)).toThrow();
+  }
+});
+test('send text alongside file and resume from acknowledged cursor', () => {
+  expect(nextBatch({ queue: [file, text], after: 17, attempt })).toMatchObject({
+    request: { message: text, after: 17 },
+    file,
+  });
+  expect(
+    incoming({ v: 1, message: { ...text, sender: peer, row: 18 } }),
+  ).toMatchObject({ row: 18 });
+  expect(joinResult({ v: 1, state: 'denied' }).stop).toBe(true);
+  expect(retry(true).stop).toBe(true);
+  expect(retry(false).delay).toBe(3000);
+  expect(() =>
+    invitation({
+      v: 1,
+      host: '300.1.1.1',
+      ownerId: peer,
+      port: 1,
+      roomId: attempt,
+    }),
+  ).toThrow();
+});
