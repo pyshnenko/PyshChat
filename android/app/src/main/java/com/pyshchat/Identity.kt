@@ -8,13 +8,14 @@ import java.net.Socket
 import javax.net.ssl.*
 
 class Identity : X509ExtendedKeyManager(), X509TrustManager {
-    private val alias = "pysh-v1"
+    private val alias = "pysh-tls-v2"
     private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     init {
         if (!store.containsAlias(alias)) {
             KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
                 initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
-                    .setDigests("SHA-256", "SHA-384", "SHA-512").build())
+                    // Conscrypt signs the already hashed TLS transcript via NONEwithECDSA.
+                    .setDigests(KeyProperties.DIGEST_NONE, "SHA-256", "SHA-384", "SHA-512").build())
                 generateKeyPair()
             }
         }
