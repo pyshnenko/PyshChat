@@ -1,0 +1,224 @@
+import { themed } from './theme';
+import { Avatar } from './Avatar';
+import React from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
+import type { Session } from './types';
+
+type Props = {
+  list: boolean;
+  peer?: string;
+  route?: string;
+  back: () => void;
+  unread: boolean;
+  room: Session;
+  leave: () => void;
+  invite: () => void;
+  info: () => void;
+};
+function Action({
+  label,
+  path,
+  press,
+}: {
+  label: string;
+  path: string;
+  press: () => void;
+}) {
+  const { styles: s, colors } = useStyles();
+  return (
+    <Pressable
+      accessibilityLabel={label}
+      accessibilityRole="button"
+      onPress={press}
+      style={s.action}
+      android_ripple={{ color: colors.ripple, borderless: false }}
+    >
+      <Svg width={22} height={22} viewBox="0 0 24 24">
+        <Path
+          d={path}
+          fill="none"
+          stroke={colors.accent}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </Svg>
+    </Pressable>
+  );
+}
+export function RoomHeader({
+  list,
+  peer,
+  route,
+  back,
+  unread,
+  room,
+  leave,
+  invite,
+  info,
+}: Props) {
+  const { styles: s } = useStyles();
+  const count = room.members?.length ?? 0;
+  const status = list && room.status === 'Комната открыта' ? '' : room.status;
+  const subtitle = peer
+    ? route ?? 'Подключение…'
+    : [status, count ? 'Участников: ' + count : ''].filter(Boolean).join(' · ');
+  return (
+    <View style={s.row}>
+      {room.admitted && !list ? (
+        <View>
+          <Action
+            label="К списку чатов"
+            path="M20 12H4 M11 5l-7 7 7 7"
+            press={back}
+          />
+          {unread ? <View pointerEvents="none" style={s.dot} /> : null}
+        </View>
+      ) : null}
+      <Pressable
+        disabled={!room.admitted || !!peer}
+        accessibilityRole="button"
+        accessibilityLabel="Информация о комнате"
+        style={s.summary}
+        onPress={info}
+      >
+        <Text style={s.name} numberOfLines={1} ellipsizeMode="tail">
+          {list ? 'Чаты' : peer ?? room.title}
+        </Text>
+        {subtitle ? (
+          <Text style={s.meta} numberOfLines={peer ? 2 : 1}>
+            {subtitle}
+          </Text>
+        ) : null}
+      </Pressable>
+      {room.hosting && !peer ? (
+        <Action
+          label="Пригласить"
+          press={invite}
+          path="M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M12.5 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M19 8v6 M16 11h6"
+        />
+      ) : null}
+      {!room.admitted || list ? (
+        <Action
+          label="Выйти"
+          press={() =>
+            room.admitted
+              ? Alert.alert(
+                  'Выйти из комнаты?',
+                  room.hosting
+                    ? 'Связь прервётся у всех участников.'
+                    : 'Вы отключитесь от общего и личных чатов.',
+                  [{ text: 'Отмена' }, { text: 'Выйти', onPress: leave }],
+                )
+              : leave()
+          }
+          path="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5 M10 12h11 M16 7l5 5-5 5"
+        />
+      ) : null}
+    </View>
+  );
+}
+export function RoomInfo({
+  room,
+  remove,
+}: {
+  room: Session;
+  remove: (id: string) => void;
+}) {
+  const { styles: s, colors } = useStyles();
+  return (
+    <View style={s.panel}>
+      <Text style={s.name}>{room.title}</Text>
+      <Text style={s.meta}>Участники · {room.members.length}</Text>
+      {room.members.map(m => (
+        <View key={m.id} style={s.row}>
+          <Avatar name={m.name} photo={m.photo} />
+          <View style={s.summary}>
+            <Text style={s.name} numberOfLines={1}>
+              {m.name}
+              {m.id === room.deviceId ? ' (вы)' : ''}
+            </Text>
+            {m.login ? <Text style={s.detail}>@{m.login}</Text> : null}
+            <Text style={s.detail}>
+              {m.id === room.ownerId ? 'Владелец · ' : ''}
+              {m.id === room.deviceId ||
+              (m.online && (room.hosting || room.status === 'В сети'))
+                ? 'В сети'
+                : 'Нет связи'}
+            </Text>
+          </View>
+          {room.hosting && m.id !== room.ownerId && m.id !== room.deviceId ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={'Удалить участника ' + m.name}
+              style={s.remove}
+              onPress={() =>
+                Alert.alert(
+                  'Удалить участника?',
+                  m.name +
+                    ' потеряет доступ к чату и файлам этой комнаты. Для возвращения понадобится новая заявка.',
+                  [
+                    { text: 'Отмена', style: 'cancel' },
+                    {
+                      text: 'Удалить',
+                      style: 'destructive',
+                      onPress: () => remove(m.id),
+                    },
+                  ],
+                )
+              }
+            >
+              <Svg width={22} height={22} viewBox="0 0 24 24">
+                <Path
+                  d="M15 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M12.5 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M16 11h6"
+                  fill="none"
+                  stroke={colors.danger}
+                  strokeWidth={1.8}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </Pressable>
+          ) : null}
+        </View>
+      ))}
+    </View>
+  );
+}
+const useStyles = themed(c =>
+  StyleSheet.create({
+    row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    dot: {
+      position: 'absolute',
+      top: 1,
+      right: 1,
+      width: 10,
+      height: 10,
+      borderRadius: 5,
+      backgroundColor: c.accent,
+    },
+    summary: { flex: 1, gap: 3, justifyContent: 'center', minHeight: 48 },
+    action: {
+      width: 46,
+      height: 46,
+      borderRadius: 23,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: c.action,
+      overflow: 'hidden',
+    },
+    name: { color: c.text, fontSize: 17, fontWeight: '600' },
+    meta: { color: c.accent, fontSize: 13 },
+    detail: { color: c.muted, fontSize: 14 },
+    remove: {
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      backgroundColor: c.dangerSurface,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    panel: { gap: 14 },
+  }),
+);

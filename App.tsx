@@ -1,20 +1,35 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { Lobby } from './src/Lobby';
+import { themed } from './src/theme';
+import { Avatar } from './src/Avatar';
+import { validLogin } from './src/profile';
+import type { Profile } from './src/types';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   AppState,
+  BackHandler,
+  ToastAndroid,
+  Keyboard,
+  KeyboardAvoidingView,
   Image,
   PermissionsAndroid,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  StatusBar,
   Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { formatSize, parseAddress } from './address';
+import { RoomHeader, RoomInfo } from './src/RoomHeader';
+import { IconButton } from './src/MediaViewer';
+import { routeLabel } from './src/direct';
+import { ChatList } from './src/ChatList';
+import { ChatFeed } from './src/ChatFeed';
+import { parseAddress } from './address';
 
 import type { Guest, State, Target } from './src/types';
 import { call } from './src/runtime';
@@ -27,6 +42,7 @@ function Button({
   onPress: () => void;
   subtle?: boolean;
 }) {
+  const { styles: s } = useStyles();
   return (
     <Pressable
       accessibilityRole="button"
@@ -37,7 +53,7 @@ function Button({
         pressed && s.pressed,
       ]}
     >
-      <Text style={subtle ? s.light : s.dark}>{label}</Text>
+      <Text style={subtle ? s.label : s.primaryLabel}>{label}</Text>
     </Pressable>
   );
 }
@@ -48,12 +64,20 @@ function Request({
   guest: Guest;
   decide: (accept: boolean, remember: boolean) => void;
 }) {
+  const { styles: s } = useStyles();
   const [remember, set] = useState(false);
   return (
     <View style={s.card}>
-      <Text style={s.light}>
-        {guest.name} · {guest.code}
-      </Text>
+      <View style={s.row}>
+        <Avatar name={guest.name} photo={guest.photo} />
+        <View style={s.fill}>
+          <Text style={s.label}>
+            {guest.name}
+            {guest.login ? ' @' + guest.login : ''}
+          </Text>
+          <Text style={s.text}>Код: {guest.code}</Text>
+        </View>
+      </View>
       <View style={s.row}>
         <Text style={s.text}>Запомнить устройство</Text>
         <Switch value={remember} onValueChange={set} />
@@ -67,16 +91,160 @@ function Request({
 }
 function Chat() {
   const [state, set] = useState<State>({});
+  const [saved, setSaved] = useState<Profile>();
   const [name, setName] = useState('');
+  const [login, setLogin] = useState('');
+  const [photo, setPhoto] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  function fillProfile(p: Profile) {
+    setName(p.name);
+    setLogin(p.login);
+    setPhoto(p.photo);
+  }
   const [title, setTitle] = useState('Рабочая группа');
   const [address, setAddress] = useState('');
-  const [text, setText] = useState('');
-  const [screen, show] = useState<'name' | 'rooms' | 'create'>('name');
-  const [details, toggle] = useState(false);
+  const [selected, select] = useState<string | null>('');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draftKey = (state.session?.session ?? '') + ':' + selected;
+  const text = drafts[draftKey] ?? '';
+  const setText = (value: string) =>
+    setDrafts(old => ({ ...old, [draftKey]: value }));
+  function navigate(peer: string | null) {
+    Keyboard.dismiss();
+    toggle(false);
+    report('');
+    select(peer);
+    if (peer && !state.session?.dialogs?.[peer])
+      run('dialog', { peerId: peer });
+  }
+  const [screen, show] = useState<
+    'loading' | 'name' | 'rooms' | 'create' | 'manual'
+  >('loading');
+  const [details, toggle] = useState<'invite' | 'info' | false>(false);
+  const admitted = state.session?.admitted;
+  useEffect(() => {
+    let lastBack = -Infinity;
+    const reset = AppState.addEventListener('change', () => {
+      lastBack = -Infinity;
+    });
+    const handler = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (details) toggle(false);
+      else if (admitted && selected !== null) navigateBack();
+      else if (
+        admitted === undefined &&
+        (screen === 'manual' ||
+          screen === 'create' ||
+          (screen === 'name' && saved))
+      ) {
+        if (saved) fillProfile(saved);
+        report('');
+        show('rooms');
+      } else {
+        const now = Date.now();
+        if (now - lastBack < 2000) {
+          lastBack = -Infinity;
+          return false;
+        }
+        lastBack = now;
+        ToastAndroid.show(
+          'Нажмите «Назад» ещё раз для выхода',
+          ToastAndroid.SHORT,
+        );
+      }
+      return true;
+    });
+    function navigateBack() {
+      Keyboard.dismiss();
+      select(null);
+    }
+    return () => {
+      handler.remove();
+      reset.remove();
+    };
+  }, [details, selected, admitted, screen, saved]);
   const [image, qr] = useState<string>();
   const [error, report] = useState('');
-  const log = useRef<ScrollView>(null);
+
+  useEffect(() => {
+    let alive = true;
+    call('profile')
+      .then(({ profile }) => {
+        if (!alive) return;
+        if (!profile) {
+          show('name');
+          return;
+        }
+        setSaved(profile);
+        fillProfile(profile);
+        show('rooms');
+        return call('scan');
+      })
+      .catch(e => {
+        if (alive) {
+          report(String(e));
+          show('name');
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  async function choosePhoto() {
+    setBusy(true);
+    try {
+      const result = await call('choosePhoto');
+      if (result.photo) setPhoto(result.photo);
+    } catch (e) {
+      report(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function saveProfile() {
+    const profile = {
+      name: name.trim(),
+      login: login.trim().replace(/^@/, ''),
+      photo,
+    };
+    if (!profile.name) return report('Введите имя');
+    if (!validLogin(profile.login))
+      return report('Логин: от 1 до 32 латинских букв, цифр или знаков _');
+    setBusy(true);
+    try {
+      await call('saveProfile', profile);
+      setSaved(profile);
+      fillProfile(profile);
+      show('rooms');
+      await run('scan');
+    } catch (e) {
+      report(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const room = state.session;
+  const { styles: s, colors } = useStyles();
+
+  const active =
+    selected === null
+      ? undefined
+      : selected === ''
+      ? room
+      : room?.dialogs?.[selected];
+  const inChat = room?.admitted && !details && !!active;
+  const privatePeer = selected
+    ? room?.members?.find(m => m.id === selected)
+    : undefined;
+  const channel = (action: string, data: object = {}) =>
+    run(action, { ...data, peerId: selected ?? '' });
+  useEffect(() => {
+    if (!state.session?.session) {
+      select('');
+      toggle(false);
+      setDrafts({});
+    }
+  }, [state.session?.session]);
+  const light = colors.light;
   async function run(action: string, data: object = {}) {
     try {
       report('');
@@ -107,11 +275,12 @@ function Chat() {
       if (action === 'send') setText('');
       if (action === 'stop') {
         toggle(false);
+        select('');
         qr(undefined);
         show('rooms');
         await call('scan');
       }
-      set(await call('state'));
+      set(await call('state', { selected: selected ?? 'list' }));
     } catch (e) {
       report(String(e));
     }
@@ -121,7 +290,7 @@ function Chat() {
     async function poll() {
       if (AppState.currentState === 'active') {
         try {
-          const next = await call('state');
+          const next = await call('state', { selected: selected ?? 'list' });
           if (alive) {
             set(next);
             if (next.notice) report(next.notice);
@@ -136,9 +305,15 @@ function Chat() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [selected]);
+  const lobby = !room && screen === 'rooms';
   const join = (target: Target) => run('join', { ...target, name });
-  const field = { style: s.input, placeholderTextColor: '#92A5BD' };
+  const field = {
+    style: s.input,
+    placeholderTextColor: colors.placeholder,
+    cursorColor: colors.accent,
+    selectionColor: colors.accent + '40',
+  };
   const network = (
     <View style={s.card}>
       <Text style={s.text}>
@@ -181,265 +356,333 @@ function Chat() {
     />
   ));
   return (
-    <SafeAreaView style={s.page}>
-      <View style={s.row}>
-        <Text style={s.brand}>PYSH CHAT</Text>
-        {room ? (
-          <Button subtle label="Выйти" onPress={() => run('stop')} />
-        ) : null}
-      </View>
-      {error ? <Text style={s.warn}>{error}</Text> : null}
-      {room ? (
-        <>
-          <View style={s.row}>
-            <Text style={s.heading}>{room.title}</Text>
-            {room.hosting ? (
-              <Button
-                subtle
-                label="Пригласить"
-                onPress={() => toggle(!details)}
-              />
-            ) : null}
-          </View>
-          <Text style={s.meta}>
-            {room.status} {room.hosting ? '· ' + room.port : ''}
-          </Text>
-          {room.error ? <Text style={s.warn}>{room.error}</Text> : null}
-          {!room.admitted ? (
-            <ScrollView contentContainerStyle={s.stack}>
-              <Text style={s.light}>Код для сверки: {room.code}</Text>
-              <Text style={s.text}>
-                Сравните код с владельцем до одобрения. Для новой заявки выйдите
-                и выберите комнату снова.
-              </Text>
-              {network}
-            </ScrollView>
-          ) : (
+    <View style={s.viewport}>
+      <StatusBar barStyle={light ? 'dark-content' : 'light-content'} />
+      {inChat ? (
+        <Image
+          accessible={false}
+          fadeDuration={0}
+          source={
+            light
+              ? require('./assets/chat_light.webp')
+              : require('./assets/chat_dark.webp')
+          }
+          resizeMode="cover"
+          style={s.wallpaper}
+        />
+      ) : null}
+      <KeyboardAvoidingView style={s.fill} behavior="padding">
+        <SafeAreaView style={[s.page, lobby && s.lobbyPage]}>
+          {room ? (
+            <RoomHeader
+              list={selected === null}
+              peer={selected ? privatePeer?.name ?? 'Личный чат' : undefined}
+              route={routeLabel(active?.route)}
+              unread={
+                Object.values(room.dialogs ?? {}).some(
+                  d => d.unread && d.peerId !== selected,
+                ) || !!(selected && room.unread)
+              }
+              back={() => {
+                if (details) toggle(false);
+                else navigate(null);
+              }}
+              room={room}
+              leave={() => run('stop')}
+              info={() => {
+                Keyboard.dismiss();
+                toggle(details === 'info' ? false : 'info');
+              }}
+              invite={() => {
+                Keyboard.dismiss();
+                toggle(details === 'invite' ? false : 'invite');
+              }}
+            />
+          ) : lobby ? null : (
+            <Text style={s.brand}>PYSH CHAT</Text>
+          )}
+          {error ? <Text style={s.warn}>{error}</Text> : null}
+          {room ? (
             <>
-              {details ? (
-                <ScrollView contentContainerStyle={s.stack}>
-                  <Text style={s.text}>
-                    {state.info} Выберите адрес общей сети для QR. Для
-                    постоянной связи подтвердите «Запомнить устройство» при
-                    приёме заявки.
+              {room.error ? <Text style={s.warn}>{room.error}</Text> : null}
+              {room.status === 'Вас удалили из группы' ? (
+                <View style={s.card}>
+                  <Text style={s.label}>
+                    Для повторного входа отправьте новую заявку владельцу.
                   </Text>
-                  {state.addresses?.map(host => (
-                    <Button
-                      key={host}
-                      label={host + ':' + room.port}
-                      onPress={() => run('qr', { host })}
-                    />
-                  ))}
-                  {image ? (
-                    <Image source={{ uri: image }} style={s.qr} />
-                  ) : null}
-                  {trusted}
+                  <Button label="К списку комнат" onPress={() => run('stop')} />
+                </View>
+              ) : !room.admitted ? (
+                <ScrollView contentContainerStyle={s.stack}>
+                  <Text style={s.label}>Код для сверки: {room.code}</Text>
+                  <Text style={s.text}>
+                    Сравните код с владельцем до одобрения. Для новой заявки
+                    выйдите и выберите комнату снова.
+                  </Text>
                   {network}
-                  <Button label="К переписке" onPress={() => toggle(false)} />
                 </ScrollView>
               ) : (
                 <>
-                  {room.pending?.length ? (
-                    <ScrollView style={s.requests}>
-                      {room.pending.map(g => (
-                        <Request
-                          key={g.id}
-                          guest={g}
-                          decide={(accept, remember) =>
-                            run('decide', {
-                              id: g.id,
-                              attempt: g.attempt,
-                              accept,
-                              remember,
-                            })
+                  {details ? (
+                    <ScrollView contentContainerStyle={s.stack}>
+                      {details === 'info' ? (
+                        <RoomInfo
+                          room={room}
+                          remove={id =>
+                            run('removeMember', { session: room.session, id })
                           }
                         />
-                      ))}
-                    </ScrollView>
-                  ) : null}
-                  <ScrollView
-                    ref={log}
-                    contentContainerStyle={s.stack}
-                    onContentSizeChange={() =>
-                      log.current?.scrollToEnd({ animated: false })
-                    }
-                  >
-                    {!room.messages?.length ? (
-                      <Text style={s.text}>
-                        Пока нет сообщений. Напишите первым.
-                      </Text>
-                    ) : null}
-                    {room.messages?.map(m => (
-                      <View key={m.key} style={[s.bubble, m.mine && s.mine]}>
-                        <Text style={s.meta}>{m.mine ? 'Вы' : m.name}</Text>
-                        <Text selectable style={s.light}>
-                          {m.text}
-                        </Text>
-                        {m.size ? (
-                          <>
-                            <Text style={s.text}>
-                              {formatSize(m.size)} ·{' '}
-                              {m.ready && m.seq
-                                ? 100
-                                : Math.floor((100 * m.bytes) / m.size)}
-                              %
-                            </Text>
+                      ) : (
+                        <>
+                          <Text style={s.text}>
+                            {state.info} Выберите адрес общей сети для QR. Для
+                            постоянной связи подтвердите «Запомнить устройство»
+                            при приёме заявки.
+                          </Text>
+                          {state.addresses?.map(host => (
                             <Button
-                              subtle
-                              label={
-                                m.ready
-                                  ? 'Открыть'
-                                  : m.busy
-                                  ? 'Загрузка…'
-                                  : 'Скачать'
-                              }
-                              onPress={() =>
-                                run(m.ready ? 'open' : 'download', {
-                                  key: m.key,
+                              key={host}
+                              label={host + ':' + room.port}
+                              onPress={() => run('qr', { host })}
+                            />
+                          ))}
+                          {image ? (
+                            <Image source={{ uri: image }} style={s.qr} />
+                          ) : null}
+                          {trusted}
+                          {network}
+                        </>
+                      )}
+                      <Button
+                        label={
+                          selected === null ? 'К списку чатов' : 'К переписке'
+                        }
+                        onPress={() => toggle(false)}
+                      />
+                    </ScrollView>
+                  ) : (
+                    <>
+                      {room.pending?.length ? (
+                        <ScrollView style={s.requests}>
+                          {room.pending.map(g => (
+                            <Request
+                              key={g.id}
+                              guest={g}
+                              decide={(accept, remember) =>
+                                run('decide', {
+                                  id: g.id,
+                                  attempt: g.attempt,
+                                  accept,
+                                  remember,
                                 })
                               }
                             />
-                          </>
-                        ) : null}
-                        {m.mine ? (
-                          <Text style={s.meta}>
-                            {m.seq ? 'В комнате' : 'В очереди'}
+                          ))}
+                        </ScrollView>
+                      ) : null}
+                      {selected === null ? (
+                        <ChatList room={room} open={navigate} />
+                      ) : !active ? (
+                        <View style={s.card}>
+                          <Text style={s.label}>
+                            {privatePeer
+                              ? 'Подключение…'
+                              : 'Участник недоступен'}
                           </Text>
-                        ) : null}
-                      </View>
-                    ))}
-                  </ScrollView>
-                  <View style={s.row}>
-                    <Button subtle label="＋" onPress={() => run('pick')} />
-                    <TextInput
-                      {...field}
-                      style={[s.input, s.grow]}
-                      multiline
-                      maxLength={3000}
-                      placeholder="Сообщение"
-                      value={text}
-                      onChangeText={setText}
-                    />
-                    <Button
-                      label="↑"
-                      onPress={() =>
-                        text.trim() && run('send', { text: text.trim() })
-                      }
-                    />
-                  </View>
+                          <Button
+                            label="К списку чатов"
+                            onPress={() => navigate(null)}
+                          />
+                        </View>
+                      ) : (
+                        <>
+                          {selected && active.error ? (
+                            <Text style={s.warn}>{active.error}</Text>
+                          ) : null}
+                          <ChatFeed
+                            light={light}
+                            key={active.session}
+                            room={active}
+                            run={channel}
+                          />
+                          <View style={s.row}>
+                            <IconButton
+                              icon="attach"
+                              onPress={() => channel('pick')}
+                            />
+                            <TextInput
+                              {...field}
+                              style={[s.input, s.grow]}
+                              multiline
+                              maxLength={3000}
+                              placeholder="Сообщение"
+                              value={text}
+                              onChangeText={setText}
+                            />
+                            <IconButton
+                              icon="send"
+                              onPress={() => {
+                                if (text.trim())
+                                  channel('send', { text: text.trim() });
+                              }}
+                            />
+                          </View>
+                        </>
+                      )}
+                    </>
+                  )}
                 </>
               )}
             </>
-          )}
-        </>
-      ) : (
-        <ScrollView
-          contentContainerStyle={s.stack}
-          keyboardShouldPersistTaps="handled"
-        >
-          {screen === 'name' ? (
-            <>
-              <Text style={s.heading}>Как вас зовут?</Text>
-              <Text style={s.text}>
-                Это имя увидят участники локальной комнаты.
-              </Text>
-              <TextInput
-                {...field}
-                placeholder="Ваше имя"
-                value={name}
-                onChangeText={setName}
-                maxLength={40}
-              />
-              <Button
-                label="Найти комнаты"
-                onPress={() => {
-                  if (name.trim()) {
-                    show('rooms');
-                    run('scan');
-                  } else report('Введите имя');
-                }}
-              />
-            </>
-          ) : screen === 'create' ? (
-            <>
-              <Text style={s.heading}>Новая комната</Text>
-              <TextInput
-                {...field}
-                value={title}
-                onChangeText={setTitle}
-                maxLength={40}
-              />
-              <Text style={s.text}>
-                Этот телефон будет сервером. При выходе связь у всех участников
-                прервётся.
-              </Text>
-              <Button
-                label="Создать"
-                onPress={() => run('host', { name, title })}
-              />
-              <Button subtle label="Назад" onPress={() => show('rooms')} />
-              {network}
-            </>
           ) : (
-            <>
-              <Text style={s.heading}>Комнаты рядом</Text>
-              <Text style={s.meta}>{state.info}</Text>
-              {state.rooms?.map(t => (
-                <Button
-                  key={t.host + t.port}
-                  label={t.title + ' · ' + t.host}
-                  onPress={() => join(t)}
-                />
-              ))}
-              <View style={s.row}>
-                <Button
-                  label="Создать комнату"
-                  onPress={() => show('create')}
-                />
-                <Button subtle label="Обновить" onPress={() => run('scan')} />
-              </View>
-              <View style={s.card}>
-                <Text style={s.light}>По приглашению</Text>
-                <Button
-                  subtle
-                  label="Сканировать QR"
-                  onPress={() => run('camera')}
-                />
-                {state.invite ? (
-                  <Button
-                    label={'Войти · ' + state.invite.host}
-                    onPress={() => join(state.invite!)}
+            <ScrollView
+              key={screen}
+              contentContainerStyle={lobby ? s.lobby : s.stack}
+              keyboardShouldPersistTaps="handled"
+            >
+              {screen === 'loading' ? null : screen === 'name' ? (
+                <>
+                  <Text style={s.heading}>Мой профиль</Text>
+                  <Text style={s.text}>
+                    Профиль хранится на этом устройстве. Его увидят владелец при
+                    подаче заявки и участники после входа.
+                  </Text>
+                  <Pressable
+                    style={s.photo}
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={choosePhoto}
+                  >
+                    <Avatar name={name} photo={photo} size={88} />
+                    <Text style={s.label}>
+                      {photo
+                        ? 'Изменить фото'
+                        : 'Добавить фото (необязательно)'}
+                    </Text>
+                  </Pressable>
+                  {photo ? (
+                    <Button
+                      subtle
+                      label="Убрать фото"
+                      onPress={() => setPhoto(undefined)}
+                    />
+                  ) : null}
+                  <TextInput
+                    {...field}
+                    placeholder="Ваше имя"
+                    value={name}
+                    onChangeText={setName}
+                    maxLength={40}
                   />
-                ) : null}
-                <TextInput
-                  {...field}
-                  placeholder="192.168.1.10:48573"
-                  autoCapitalize="none"
-                  value={address}
-                  onChangeText={setAddress}
-                />
-                <Button
-                  subtle
-                  label="Отправить заявку"
-                  onPress={() => {
-                    const t = parseAddress(address);
-                    if (t) join(t);
-                    else report('Проверьте адрес и порт');
-                  }}
-                />
-              </View>
-              {network}
-              {trusted}
-              <Button
-                subtle
-                label={'Изменить имя · ' + name}
-                onPress={() => show('name')}
-              />
-            </>
+                  <TextInput
+                    {...field}
+                    placeholder="Логин"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    value={login}
+                    onChangeText={setLogin}
+                    maxLength={33}
+                  />
+                  <Text style={s.meta}>Логин: латинские буквы, цифры и _</Text>
+                  {busy ? (
+                    <Text style={s.text}>Подождите…</Text>
+                  ) : (
+                    <>
+                      <Button
+                        label={
+                          saved ? 'Сохранить' : 'Сохранить и найти комнаты'
+                        }
+                        onPress={saveProfile}
+                      />
+                      {saved ? (
+                        <Button
+                          subtle
+                          label="Отмена"
+                          onPress={() => {
+                            fillProfile(saved);
+                            report('');
+                            show('rooms');
+                          }}
+                        />
+                      ) : null}
+                    </>
+                  )}
+                </>
+              ) : screen === 'create' ? (
+                <>
+                  <Text style={s.heading}>Новая комната</Text>
+                  <TextInput
+                    {...field}
+                    value={title}
+                    onChangeText={setTitle}
+                    maxLength={40}
+                  />
+                  <Text style={s.text}>
+                    Этот телефон будет сервером. При выходе связь у всех
+                    участников прервётся.
+                  </Text>
+                  <Button
+                    label="Создать"
+                    onPress={() => run('host', { name, title })}
+                  />
+                  <Button subtle label="Назад" onPress={() => show('rooms')} />
+                  {network}
+                </>
+              ) : screen === 'manual' ? (
+                <>
+                  <Text style={s.heading}>Ввести адрес вручную</Text>
+                  <Text style={s.text}>
+                    Укажите адрес и порт с экрана приглашения владельца комнаты.
+                  </Text>
+                  <TextInput
+                    {...field}
+                    autoFocus
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="192.168.1.10:48573"
+                    value={address}
+                    onChangeText={setAddress}
+                  />
+                  <Button
+                    label="Отправить заявку"
+                    onPress={() => {
+                      const target = parseAddress(address.trim());
+                      if (target) join(target);
+                      else report('Проверьте адрес и порт');
+                    }}
+                  />
+                  <Button
+                    subtle
+                    label="Назад"
+                    onPress={() => {
+                      report('');
+                      show('rooms');
+                    }}
+                  />
+                  {network}
+                </>
+              ) : (
+                <>
+                  <Lobby
+                    profile={{ name, login, photo }}
+                    state={state}
+                    edit={() => show('name')}
+                    create={() => show('create')}
+                    manual={() => show('manual')}
+                    run={run}
+                    join={join}
+                    address={address}
+                  />
+                  {trusted?.length ? (
+                    <View style={s.stack}>{trusted}</View>
+                  ) : null}
+                </>
+              )}
+            </ScrollView>
           )}
-        </ScrollView>
-      )}
-    </SafeAreaView>
+        </SafeAreaView>
+      </KeyboardAvoidingView>
+    </View>
   );
 }
 export default function App() {
@@ -449,49 +692,58 @@ export default function App() {
     </SafeAreaProvider>
   );
 }
-const s = StyleSheet.create({
-  page: { flex: 1, backgroundColor: '#081224', padding: 18, gap: 12 },
-  stack: { gap: 14, paddingVertical: 16 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    justifyContent: 'space-between',
-  },
-  brand: { fontWeight: '900', letterSpacing: 3, color: '#63F1C7' },
-  heading: { fontWeight: '700', fontSize: 26, color: 'white', flexShrink: 1 },
-  text: { color: '#BACBE0', fontSize: 15, lineHeight: 22 },
-  light: { color: 'white', fontSize: 16 },
-  meta: { color: '#63F1C7', fontSize: 13 },
-  warn: { color: '#FFAE98' },
-  button: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: '#63F1C7',
-    alignItems: 'center',
-    borderRadius: 14,
-  },
-  subtle: { backgroundColor: '#203452' },
-  dark: { color: '#081224', fontSize: 16, fontWeight: '700' },
-  pressed: { opacity: 0.65 },
-  input: {
-    borderRadius: 14,
-    padding: 14,
-    backgroundColor: '#132440',
-    fontSize: 16,
-    color: 'white',
-  },
-  card: { padding: 16, gap: 12, backgroundColor: '#10203A', borderRadius: 20 },
-  bubble: {
-    padding: 14,
-    gap: 6,
-    backgroundColor: '#162A49',
-    borderRadius: 18,
-    maxWidth: '88%',
-    alignSelf: 'flex-start',
-  },
-  mine: { alignSelf: 'flex-end', backgroundColor: '#11433F' },
-  grow: { flex: 1, maxHeight: 120 },
-  requests: { maxHeight: 200 },
-  qr: { width: '100%', aspectRatio: 1 },
-});
+const useStyles = themed(c =>
+  StyleSheet.create({
+    wallpaper: {
+      ...StyleSheet.absoluteFill,
+      width: undefined,
+      height: undefined,
+    },
+    viewport: { flex: 1, backgroundColor: c.page },
+    fill: { flex: 1 },
+    page: { flex: 1, padding: 18, gap: 12 },
+    photo: { alignItems: 'center', gap: 10 },
+    lobbyPage: { paddingVertical: 0, gap: 0 },
+    lobby: {
+      paddingTop: 6,
+      paddingBottom: 16,
+      maxWidth: 560,
+      width: '100%',
+      alignSelf: 'center',
+    },
+    stack: { gap: 14, paddingVertical: 16 },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      justifyContent: 'space-between',
+    },
+    brand: { fontWeight: '900', letterSpacing: 3, color: c.accent },
+    heading: { fontWeight: '700', fontSize: 26, color: c.text, flexShrink: 1 },
+    text: { color: c.muted, fontSize: 15, lineHeight: 22 },
+    label: { color: c.text, fontSize: 16 },
+    meta: { color: c.accent, fontSize: 13 },
+    warn: { color: c.warning },
+    button: {
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      backgroundColor: c.primary,
+      alignItems: 'center',
+      borderRadius: 14,
+    },
+    subtle: { backgroundColor: c.secondary },
+    primaryLabel: { color: c.onPrimary, fontSize: 16, fontWeight: '700' },
+    pressed: { opacity: 0.65 },
+    input: {
+      borderRadius: 14,
+      padding: 14,
+      backgroundColor: c.input,
+      fontSize: 16,
+      color: c.text,
+    },
+    card: { padding: 16, gap: 12, backgroundColor: c.card, borderRadius: 20 },
+    grow: { flex: 1, maxHeight: 120 },
+    requests: { maxHeight: 200 },
+    qr: { width: '100%', aspectRatio: 1 },
+  }),
+);

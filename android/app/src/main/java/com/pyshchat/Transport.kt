@@ -6,7 +6,7 @@ import java.util.concurrent.*
 import javax.net.ssl.*
 import org.json.JSONObject
 
-enum class Op { JOIN, SYNC, PUT, GET }
+enum class Op { JOIN, SYNC, PUT, GET, TUNNEL }
 fun frame(op: Op) = JSONObject().put("op", op.name)
 class Link(val socket: SSLSocket) : Closeable {
     val input = DataInputStream(BufferedInputStream(socket.inputStream))
@@ -44,9 +44,9 @@ class Transport(private val identity: Identity, context: android.content.Context
     private val sockets = ConcurrentHashMap.newKeySet<SSLSocket>()
     private val pool = ThreadPoolExecutor(0,24,30,TimeUnit.SECONDS,SynchronousQueue())
     private var listener: SSLServerSocket? = null
-    fun listen(handle: (Link)->Unit): Int {
+    fun listen(preferred: Int=48573, handle: (Link)->Unit): Int {
         val factory = identity.tls.serverSocketFactory
-        val server = (try { factory.createServerSocket(48573) } catch (_: BindException) {
+        val server = (try { factory.createServerSocket(preferred) } catch (_: BindException) {
             factory.createServerSocket(0)
         }) as SSLServerSocket
         listener = server
@@ -65,13 +65,18 @@ class Transport(private val identity: Identity, context: android.content.Context
         try { socket.use { check(!pool.isShutdown); action(Link(socket)) } }
         finally { sockets.remove(socket) }
     }
-    fun connect(host: String, port: Int, pin: String?, action: (Link)->Unit) {
+    fun connect(host: String, port: Int, pin: String?, token:String?=null, accepting:Boolean=false, action: (Link)->Unit) {
         Socket().use { socket ->
-            val network = wifi()
+            val network = if(host=="127.0.0.1") null else wifi()
             network?.bindSocket(socket)
             val address = network?.getByName(host) ?: InetAddress.getByName(host)
             socket.connect(InetSocketAddress(address,port),4000)
+            if(token!=null) socket.getOutputStream().write(token.toByteArray(Charsets.US_ASCII))
             val tls = identity.client(pin).socketFactory.createSocket(socket,host,port,true) as SSLSocket
+            if(accepting) {
+                tls.useClientMode=false
+                tls.needClientAuth=true
+            }
             use(tls,action)
         }
     }

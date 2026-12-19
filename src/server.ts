@@ -1,3 +1,4 @@
+import { profileFields } from './profile';
 import {
   check,
   fingerprint,
@@ -7,7 +8,12 @@ import {
   record,
   string,
 } from './protocol';
-type Admission = {
+import { endpoint, peerRoute, type Endpoint } from './direct';
+type Admission = ReturnType<typeof profileFields> & {
+  endpoint?: Endpoint;
+  received: number;
+  read: number;
+  lastSeen: number;
   attempt: string;
   name: string;
   code: string;
@@ -16,7 +22,45 @@ type Admission = {
 };
 export class RoomServer {
   private guests = new Map<string, Admission>();
+  // Removal overrides saved device trust only for this room.
+  private manualOnly = new Set<string>();
+  private removedAttempts = new Map<string, string>();
   private attempts: number[] = [];
+  members(now = Date.now(), observed = '') {
+    return Array.from(this.guests)
+      .filter(([, g]) => g.state === 'ok')
+      .map(([peer, g]) => ({
+        id: peer,
+        ...(g.endpoint ? { endpoint: peerRoute(g.endpoint, observed) } : {}),
+        name: g.name,
+        ...(g.login ? { login: g.login, photo: g.photo } : {}),
+        received: g.received,
+        read: g.read,
+        online: now - g.lastSeen < 10000,
+      }));
+  }
+  // Each control link gets at most one changed thumbnail per SYNC (64 KiB frame).
+  private sent = new Map<string, Map<string, string>>();
+  roster(peer: string, members: { id: string; photo?: string }[]) {
+    let sent = this.sent.get(peer);
+    if (!sent) {
+      sent = new Map();
+      this.sent.set(peer, sent);
+    }
+    let included = false;
+    return members.map(({ photo, ...member }) => {
+      if (!photo) {
+        sent.delete(member.id);
+        return member;
+      }
+      if (!included && sent.get(member.id) !== photo) {
+        included = true;
+        sent.set(member.id, photo);
+        return { ...member, photo, hasPhoto: true };
+      }
+      return { ...member, hasPhoto: true };
+    });
+  }
   get pending() {
     return Array.from(this.guests, ([peer, g]) => ({ id: peer, ...g })).filter(
       g => g.state === 'pending',
@@ -28,6 +72,15 @@ export class RoomServer {
     g.state = accept ? 'ok' : 'denied';
     g.remember = accept && remember;
     return g.name;
+  }
+  remove(peer: string) {
+    const guest = this.guests.get(peer);
+    check(guest?.state === 'ok');
+    this.manualOnly.add(peer);
+    this.removedAttempts.set(peer, guest.attempt);
+    this.guests.delete(peer);
+    this.sent.delete(peer);
+    for (const cache of this.sent.values()) cache.delete(peer);
   }
   revoke(peer: string) {
     const g = this.guests.get(peer);
@@ -43,16 +96,33 @@ export class RoomServer {
     code: string,
     remember: boolean,
     now: number,
+    profile: ReturnType<typeof profileFields>,
   ) {
     let g = this.guests.get(peer);
     if (!g || g.attempt !== attempt) {
       this.attempts = this.attempts.filter(time => now - time < 60000);
-      check(this.attempts.length < 20 && this.pending.length < 32);
+      const rejoining = g !== undefined && g.state !== 'denied';
+      const pending = this.pending.length;
+      check(
+        this.attempts.length < 20 &&
+          (rejoining || (pending < 32 && pending + this.members().length < 48)),
+      );
       this.attempts.push(now);
-      g = { attempt, name, code, state: remember ? 'ok' : 'pending', remember };
+      g = {
+        ...profile,
+        received: g?.received ?? 0,
+        read: g?.read ?? 0,
+        lastSeen: now,
+        attempt,
+        name,
+        code,
+        state: remember ? 'ok' : 'pending',
+        remember,
+      };
       this.guests.set(peer, g);
     }
     check(g.name === name);
+    this.sent.delete(peer);
     return { op: 'JOIN', reply: { state: g.state, remember: g.remember } };
   }
   handle(
@@ -61,30 +131,61 @@ export class RoomServer {
     code: string,
     remember: boolean,
     now = Date.now(),
+    latest = Number.MAX_SAFE_INTEGER,
+    observed = '',
+    direct = false,
   ) {
     fingerprint(peer);
     const req = record(raw);
     check(req.v === 1);
     const attempt = id(req.attempt);
+    if (this.removedAttempts.get(peer) === attempt) {
+      check(req.op === 'JOIN' || req.op === 'SYNC');
+      return { op: 'REMOVED', reply: { state: 'removed' } };
+    }
     if (req.op === 'JOIN')
       return this.join(
         peer,
         attempt,
         string(req.name, 40),
         code,
-        remember,
+        remember && !this.manualOnly.has(peer),
         now,
+        profileFields(req.profile),
       );
     const g = this.guests.get(peer);
     check(g?.state === 'ok' && g.attempt === attempt);
     switch (req.op) {
+      case 'TUNNEL': {
+        const target = fingerprint(req.target);
+        const other = this.guests.get(target);
+        check(
+          !direct &&
+            target !== peer &&
+            other?.state === 'ok' &&
+            now - other.lastSeen < 10000,
+        );
+        return { op: req.op, target };
+      }
       case 'SYNC': {
         const m =
           req.message === undefined
             ? undefined
             : message(req.message, peer, g.name);
-        check(!m?.version);
-        return { op: req.op, after: integer(req.after), message: m };
+        check(direct || !m?.version);
+        if (!direct && observed && req.directPort) {
+          g.endpoint = endpoint({
+            address: observed,
+            port: req.directPort,
+            lan: req.lan,
+          });
+        }
+        const after = integer(req.after, 0, latest);
+        const read = integer(req.read ?? 0, 0, after);
+        g.lastSeen = now;
+        g.received = Math.max(g.received, after);
+        g.read = Math.max(g.read, read);
+        return { op: req.op, after, message: m };
       }
       case 'PUT': {
         const m = message(req.message, peer, g.name);

@@ -23,6 +23,10 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 1) 
                 while(it.moveToNext()) add(JSONObject(it.getString(0)).put("seq",it.getLong(1)).put("row",it.getLong(2)))
             }
         }
+    fun latest(room: String) = readableDatabase.rawQuery("SELECT MAX(rowid) FROM chat WHERE room=?",arrayOf(room)).use {
+        it.moveToFirst()
+        it.getLong(0)
+    }
     fun cursor(room: String) = readableDatabase.rawQuery("SELECT MAX(seq) FROM chat WHERE room=?", arrayOf(room)).use {
         it.moveToFirst()
         it.getLong(0)

@@ -24,18 +24,44 @@ class ChatPackage : ReactPackage {
 
 class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule(ctx) {
     private val app=ctx.applicationContext
+    private val previews=java.util.concurrent.Executors.newSingleThreadExecutor()
+    override fun invalidate() {
+        previews.shutdownNow()
+        super.invalidate()
+    }
     private val identity by lazy { Identity() }
     private val db by lazy { History(app) }
-    private val discovery=SessionService.discovery ?: Discovery(app).also { SessionService.discovery=it }
+    private var discovery=SessionService.discovery ?: Discovery(app).also { SessionService.discovery=it }
     private val activity get()=requireNotNull(ctx.currentActivity)
+    private val profiles=app.getSharedPreferences("localProfile",0)
+    @Volatile private var photoRequest:Promise?=null
     private val trust=app.getSharedPreferences("trust",0)
+    @Volatile private var picker:Room?=null
     @Volatile private var invite:JSONObject?=null
     @Volatile private var notice=""
     init {
         ctx.addActivityEventListener(object: BaseActivityEventListener() {
             override fun onActivityResult(activity:Activity,requestCode:Int,resultCode:Int,data:Intent?) {
+                if(requestCode==503) {
+                    val pending=photoRequest ?: return
+                    photoRequest=null
+                    val uri=data?.data
+                    if(resultCode!=Activity.RESULT_OK || uri==null) pending.resolve("{}")
+                    else previews.execute {
+                        try {
+                            pending.resolve(JSONObject().put("photo",thumbnail(app,uri)).toString())
+                        } catch(e:Exception) { pending.reject("PHOTO","Не удалось прочитать фотографию",e) }
+                    }
+                    return
+                }
+                if(requestCode==501) {
+                    val target=picker
+                    picker=null
+                    if(resultCode==Activity.RESULT_OK && target!=null && SessionService.room?.let { runCatching { it.channel(target.peerId) }.getOrNull() }===target)
+                        data?.data?.let { target.send("",it) }
+                    return
+                }
                 if(resultCode!=Activity.RESULT_OK) return
-                if(requestCode==501) data?.data?.let { uri -> SessionService.room?.takeIf { it.admitted }?.send("",uri) }
                 if(requestCode==502) {
                     runCatching {
                         invite=JSONObject(requireNotNull(data?.getStringExtra("SCAN_RESULT")))
@@ -63,15 +89,37 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
         try {
             val p=JSONObject(json)
             val room=SessionService.room
+            fun channel()=checkNotNull(room).channel(p.optString("peerId"))
             val result=JSONObject()
             when(action) {
+                "profile" -> result.put("profile",profiles.getString("user",null)?.let { JSONObject(it) })
+                "saveProfile" -> {
+                    check(room==null && json.length<=13000)
+                    check(profiles.edit().putString("user",json).commit())
+                }
+                "choosePhoto" -> {
+                    check(photoRequest==null)
+                    photoRequest=promise
+                    try {
+                        activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type="image/*"
+                        },503)
+                    } catch(e:Exception) { photoRequest=null; throw e }
+                    return
+                }
                 "state" -> {
-                    result.put("session",room?.snapshot()).put("info",discovery.info).put("rooms",JSONArray(discovery.rooms.values.toList()))
+                    result.put("session",room?.snapshot(p.optString("selected"))).put("info",discovery.info).put("rooms",JSONArray(discovery.rooms.values.toList()))
                         .put("invite",invite).put("notice",notice).put("addresses",JSONArray(discovery.addresses()))
                         .put("trusted",JSONArray(trust.all.map { JSONObject().put("key",it.key).put("value",it.value) }))
                     notice=""
                 }
-                "scan" -> if(room==null) { discovery.stop(); discovery.scan() }
+                "scan" -> if(room==null) {
+                    // NSD releases a stopped listener asynchronously. Never reuse it for a new scan.
+                    discovery.stop()
+                    discovery=Discovery(app).also { SessionService.discovery=it }
+                    discovery.scan()
+                }
                 "settings" -> activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
                 "local" -> { check(room!!.hosting); room.hotspot.start() }
                 "hotspot" -> runCatching { activity.startActivity(Intent("android.settings.TETHER_SETTINGS")) }
@@ -92,6 +140,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                         Room(::ask,app,identity,db,name,title,host,port,id,owner)
                     }
                     discovery.stop()
+                    discovery=Discovery(app).also { SessionService.discovery=it }
                     try {
                         next.start()
                         SessionService.room=next
@@ -110,14 +159,66 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 }
                 "remember" -> check(trust.edit().putString("guest:"+p.getString("id"),p.getString("name")).commit())
                 "forget" -> check(trust.edit().remove(p.getString("key")).commit())
-                "send" -> room!!.send(p.getString("text"))
-                "pick" -> activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                "dialog" -> room!!.openDialog(p.getString("peerId"))
+                "disconnect" -> room!!.disconnect(p.getString("id"))
+                "send" -> channel().send(p.getString("text"))
+                "pick" -> { picker=channel(); activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type="*/*"
-                },501)
-                "download" -> room!!.download(p.getString("key"))
+                },501) }
+                "download" -> channel().download(p.getString("key"))
+                "poster" -> {
+                    val (file,_)=channel().open(p.getString("key"))
+                    require(file.isFile)
+                    previews.execute {
+                        runCatching {
+                            val poster=java.io.File(app.cacheDir,file.name+".jpg")
+                            if(!poster.isFile) {
+                                val bitmap=if(android.os.Build.VERSION.SDK_INT>=29)
+                                    android.media.ThumbnailUtils.createVideoThumbnail(file,android.util.Size(640,480),null)
+                                else android.media.ThumbnailUtils.createVideoThumbnail(file.path,1)
+                                if(bitmap!=null) {
+                                    val temp=java.io.File.createTempFile("preview",".jpg",app.cacheDir)
+                                    try {
+                                        temp.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG,82,it)) }
+                                        check(temp.renameTo(poster))
+                                    } finally { bitmap.recycle(); temp.delete() }
+                                }
+                            }
+                            if(poster.isFile) result.put("image",android.net.Uri.fromFile(poster).toString())
+                        }
+                        promise.resolve(result.toString())
+                    }
+                    return
+                }
+                "saveDownload","share" -> {
+                    val (file,label)=channel().open(p.getString("key"))
+                    check(file.isFile)
+                    val name=exportName(label)
+                    val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
+                        ?: "application/octet-stream"
+                    if(action=="saveDownload") {
+                        previews.execute {
+                            try {
+                                saveDownload(app,file,name,mime)
+                                promise.resolve("{}")
+                            } catch(e:Exception) {
+                                promise.reject("SAVE","Не удалось сохранить файл в загрузки",e)
+                            }
+                        }
+                        return
+                    }
+                    val uri=FileProvider.getUriForFile(app,app.packageName+".files",file,name)
+                    val send=Intent(Intent.ACTION_SEND).apply {
+                        type=mime
+                        putExtra(Intent.EXTRA_STREAM,uri)
+                        clipData=android.content.ClipData.newRawUri(name,uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    activity.startActivity(Intent.createChooser(send,"Поделиться"))
+                }
                 "open" -> {
-                    val (file,name)=room!!.open(p.getString("key"))
+                    val (file,name)=channel().open(p.getString("key"))
                     val uri=FileProvider.getUriForFile(app,app.packageName+".files",file,name)
                     val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
                     activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime ?: "*/*")

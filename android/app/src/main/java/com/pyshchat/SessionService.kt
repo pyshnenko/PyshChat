@@ -28,13 +28,9 @@ class SessionService : Service() {
         } else Notification.Builder(this)
         val stop=PendingIntent.getService(this,1,Intent(this,SessionService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
         val show=PendingIntent.getActivity(this,2,packageManager.getLaunchIntentForPackage(packageName)!!,PendingIntent.FLAG_IMMUTABLE)
-        startForeground(73,builder.setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("Pysh Chat")
+        startForeground(73,builder.setSmallIcon(R.drawable.ic_pyshchat_notification).setContentTitle("Pysh Chat")
             .setContentText("Активен локальный сеанс").setContentIntent(show).setOngoing(true)
             .addAction(android.R.drawable.ic_delete,"Завершить сеанс",stop).build())
         return START_NOT_STICKY
-    }
-    override fun onDestroy() {
-        if(room==null) discovery?.stop()
-        super.onDestroy()
     }
 }

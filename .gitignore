@@ -35,6 +35,7 @@ local.properties
 *.jks
 .env*
 *.apk
+!/releases/PyshChat-0.1.0.apk
 *.aab
 .kotlin/
 

@@ -76,3 +76,69 @@ test('send text alongside file and resume from acknowledged cursor', () => {
     }),
   ).toThrow();
 });
+
+test('removal closes the current attempt and overrides trust in this room', () => {
+  const server = new RoomServer();
+  const handle = (req: object) => server.handle(peer, req, 'abc', true);
+  expect(() => server.remove(peer)).toThrow();
+  handle(join);
+  expect(server.members()).toHaveLength(1);
+  server.remove(peer);
+  expect(server.members()).toHaveLength(0);
+  for (const req of [
+    get,
+    { ...join, op: 'PUT', message: file },
+    { ...join, op: 'REMOVE' },
+  ])
+    expect(() => handle(req)).toThrow();
+  for (const req of [join, sync])
+    expect(handle(req)).toEqual({ op: 'REMOVED', reply: { state: 'removed' } });
+  expect(incoming({ v: 1, state: 'removed' })).toMatchObject({
+    stop: true,
+    admitted: false,
+  });
+  const next = attempt.replace('0', '1');
+  expect(handle({ ...join, attempt: next })).toMatchObject({
+    reply: { state: 'pending' },
+  });
+  expect(() => handle({ ...sync, attempt: next })).toThrow();
+  server.decide(peer, next, true, false);
+  expect(handle({ ...sync, attempt: next })).toMatchObject({ op: 'SYNC' });
+  expect(() => handle(get)).toThrow();
+  expect(new RoomServer().handle(peer, join, 'abc', true)).toMatchObject({
+    reply: { state: 'ok' },
+  });
+});
+
+test('profiles follow admission; thumbnails are incremental and resent after reconnect', () => {
+  const server = new RoomServer();
+  const profile = { login: 'user_2', photo: '/9j/abcd' };
+  const request = { ...join, profile };
+  server.handle(peer, request, '123', false);
+  expect(server.pending[0]).toMatchObject(profile);
+  expect(server.members()).toHaveLength(0);
+  server.decide(peer, attempt, true, false);
+  const members = server.members();
+  expect(members[0]).toMatchObject(profile);
+  const roster = () => server.roster(peer, members);
+  const first = roster();
+  expect(
+    incoming({ v: 1, room: { title: 'R', members: first } }),
+  ).toMatchObject({ room: { members: [profile] } });
+  expect(roster()[0]).not.toHaveProperty('photo');
+  server.handle(peer, request, '123', false);
+  expect(roster()[0]).toMatchObject(profile);
+});
+test('reject malformed profile fields before creating an admission', () => {
+  const server = new RoomServer();
+  for (const profile of [
+    { login: 'x y' },
+    { login: 'a', photo: 'file:///a' },
+    { login: 'a', photo: '/9j/' + 'a'.repeat(12000) },
+  ]) {
+    expect(() =>
+      server.handle(peer, { ...join, profile }, '123', false),
+    ).toThrow();
+  }
+  expect(server.pending).toHaveLength(0);
+});

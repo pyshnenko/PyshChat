@@ -5,8 +5,27 @@ export type Target = {
   roomId?: string;
   ownerId?: string;
 };
-export type Guest = { attempt: string; id: string; name: string; code: string };
+export type Profile = { name: string; login: string; photo?: string };
+export type Guest = Partial<Profile> & {
+  attempt: string;
+  id: string;
+  name: string;
+  code: string;
+};
+export type Member = Partial<Profile> & {
+  hasPhoto?: boolean;
+  endpoint?: import('./direct').Endpoint;
+  id: string;
+  name: string;
+  received: number;
+  read: number;
+  online: boolean;
+};
 export type Message = {
+  sender: string;
+  peerId?: string;
+  row: number;
+  uri?: string;
   key: string;
   mine: boolean;
   name: string;
@@ -18,6 +37,18 @@ export type Message = {
   busy: boolean;
 };
 export type Session = {
+  session: string;
+  peerId?: string;
+  route?: import('./direct').Route;
+  dialogs?: Record<string, Session>;
+  unread?: boolean;
+  host: string;
+  roomId: string;
+  ownerId: string;
+  ownerName: string;
+  deviceId: string;
+  members: Member[];
+  latest: number;
   title: string;
   hosting: boolean;
   hotspot?: string;
@@ -30,6 +61,8 @@ export type Session = {
   messages?: Message[];
 };
 export type State = {
+  profile?: Profile;
+  photo?: string;
   session?: Session;
   rooms?: Target[];
   addresses?: string[];
