@@ -1,5 +1,5 @@
 import { UpdatePanel } from './src/UpdatePanel';
-import { Lobby } from './src/Lobby';
+import { Lobby, NewRoom } from './src/Lobby';
 import { themed } from './src/theme';
 import { Avatar } from './src/Avatar';
 import { validLogin } from './src/profile';
@@ -272,6 +272,11 @@ function Chat() {
         }
       }
       const result = await call(action, data);
+      if (action === 'host')
+        ToastAndroid.show(
+          'Пригласить по QR: нажмите значок участника с плюсом вверху',
+          ToastAndroid.LONG,
+        );
       if (action === 'qr') qr(result.image);
       if (action === 'send') setText('');
       if (action === 'stop') {
@@ -307,7 +312,7 @@ function Chat() {
       alive = false;
     };
   }, [selected]);
-  const lobby = !room && screen === 'rooms';
+  const lobby = !room && (screen === 'rooms' || screen === 'create');
   const join = (target: Target) => run('join', { ...target, name });
   const field = {
     style: s.input,
@@ -535,6 +540,19 @@ function Chat() {
                 </>
               )}
             </>
+          ) : screen === 'create' ? (
+            <NewRoom
+              title={title}
+              setTitle={setTitle}
+              back={() => {
+                report('');
+                show('rooms');
+              }}
+              create={() => {
+                Keyboard.dismiss();
+                run('host', { name, title });
+              }}
+            />
           ) : (
             <ScrollView
               key={screen}
@@ -608,26 +626,6 @@ function Chat() {
                       ) : null}
                     </>
                   )}
-                </>
-              ) : screen === 'create' ? (
-                <>
-                  <Text style={s.heading}>Новая комната</Text>
-                  <TextInput
-                    {...field}
-                    value={title}
-                    onChangeText={setTitle}
-                    maxLength={40}
-                  />
-                  <Text style={s.text}>
-                    Этот телефон будет сервером. При выходе связь у всех
-                    участников прервётся.
-                  </Text>
-                  <Button
-                    label="Создать"
-                    onPress={() => run('host', { name, title })}
-                  />
-                  <Button subtle label="Назад" onPress={() => show('rooms')} />
-                  {network}
                 </>
               ) : screen === 'manual' ? (
                 <>

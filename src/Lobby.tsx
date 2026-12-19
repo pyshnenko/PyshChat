@@ -6,6 +6,8 @@ import {
   AppState,
   Easing,
   Pressable,
+  ScrollView,
+  TextInput,
   StyleSheet,
   Text,
   View,
@@ -27,6 +29,8 @@ const paths = {
   moon: 'M21 15A10 10 0 0 1 9 3a10 10 0 1 0 12 12Z',
   sun: 'M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
   edit: 'M3 21l1-5L17 3q1-1 2 0l2 2q1 1 0 2L8 20zM15 5l4 4',
+  back: 'M20 12H4m7-7-7 7 7 7',
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.5',
   refresh:
     'M3 11a9 9 0 0 1 16-5l2 2V3m0 5h-5M21 13a9 9 0 0 1-16 5l-2-2v5m0-5h5',
   plus: 'M4 12h16M12 4v16',
@@ -338,8 +342,142 @@ export function Lobby({
     </>
   );
 }
+export function NewRoom({
+  back,
+  title,
+  setTitle,
+  create,
+}: {
+  back: () => void;
+  title: string;
+  setTitle: (v: string) => void;
+  create: () => void;
+}) {
+  const { styles: s, colors: c } = useStyles();
+  const [compact, setCompact] = React.useState(false);
+  return (
+    <View
+      style={s.creation}
+      onLayout={e => setCompact(e.nativeEvent.layout.height < 350)}
+    >
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <View style={s.row}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Назад"
+            style={[s.icon, s.back]}
+            onPress={back}
+          >
+            <Icon name="back" size={25} color={c.text} />
+          </Pressable>
+          <Text style={s.newHeading}>Новая комната</Text>
+        </View>
+        <Text style={[s.label, compact && s.compactLabel]}>
+          Название комнаты
+        </Text>
+        <TextInput
+          accessibilityLabel="Название комнаты"
+          style={[s.input, compact && s.compactInput]}
+          cursorColor={c.accent}
+          selectionColor={c.accent + '40'}
+          value={title}
+          onChangeText={setTitle}
+          maxLength={40}
+          returnKeyType="done"
+        />
+        <View style={[s.note, compact && s.compactNote]}>
+          <Icon name="info" color={c.accent} size={20} />
+          <Text style={[s.noteText, compact && s.compactText]}>
+            Этот телефон ведёт комнату. Если вы выйдете, связь прервётся у всех
+          </Text>
+        </View>
+      </ScrollView>
+      <View style={s.bottom}>
+        <Pressable
+          accessibilityRole="button"
+          style={({ pressed }) => [s.primary, pressed && s.pressed]}
+          onPress={create}
+        >
+          <Text style={s.primaryText}>Создать комнату</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 const useStyles = themed(c =>
   StyleSheet.create({
+    row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    icon: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    newHeading: {
+      fontWeight: '800',
+      fontSize: 26,
+      color: c.text,
+      letterSpacing: -0.6,
+      flexShrink: 1,
+    },
+    primary: {
+      minHeight: 52,
+      padding: 12,
+      borderRadius: 15,
+      backgroundColor: c.primary,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 9,
+    },
+    primaryText: {
+      color: c.onPrimary,
+      fontSize: 17,
+      fontWeight: '700',
+      flexShrink: 1,
+    },
+    pressed: { opacity: 0.7 },
+    back: { marginLeft: -10 },
+    label: {
+      color: c.text,
+      fontWeight: '600',
+      fontSize: 15,
+      marginTop: 26,
+      marginBottom: 8,
+    },
+    input: {
+      color: c.text,
+      fontSize: 17,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      minHeight: 52,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: c.divider,
+      backgroundColor: c.surface,
+    },
+    note: {
+      flexDirection: 'row',
+      gap: 10,
+      backgroundColor: c.iconBackground,
+      padding: 13,
+      borderRadius: 12,
+      marginTop: 14,
+    },
+    noteText: { flex: 1, fontSize: 14, lineHeight: 20, color: c.text },
+    creation: {
+      flex: 1,
+      width: '100%',
+      maxWidth: 560,
+      alignSelf: 'center',
+      paddingTop: 6,
+    },
+    compactLabel: { marginTop: 4, marginBottom: 4 },
+    compactInput: { minHeight: 44, paddingVertical: 7 },
+    compactNote: { marginTop: 6, padding: 8 },
+    compactText: { lineHeight: 18 },
+    bottom: { paddingTop: 8, paddingBottom: 12 },
     beam: { ...StyleSheet.absoluteFill },
     fill: { flex: 1 },
     top: { flexDirection: 'row', alignItems: 'center', paddingLeft: 6, gap: 8 },
