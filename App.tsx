@@ -1,3 +1,4 @@
+import { UpdatePanel } from './src/UpdatePanel';
 import { Lobby } from './src/Lobby';
 import { themed } from './src/theme';
 import { Avatar } from './src/Avatar';
@@ -673,6 +674,7 @@ function Chat() {
                     join={join}
                     address={address}
                   />
+                  <UpdatePanel />
                   {trusted?.length ? (
                     <View style={s.stack}>{trusted}</View>
                   ) : null}

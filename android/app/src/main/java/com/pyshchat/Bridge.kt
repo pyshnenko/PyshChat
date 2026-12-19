@@ -24,8 +24,11 @@ class ChatPackage : ReactPackage {
 
 class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule(ctx) {
     private val app=ctx.applicationContext
+    private val updates=Updates(app)
+    private val updateWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val previews=java.util.concurrent.Executors.newSingleThreadExecutor()
     override fun invalidate() {
+        updateWorker.shutdownNow()
         previews.shutdownNow()
         super.invalidate()
     }
@@ -92,6 +95,33 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
             fun channel()=checkNotNull(room).channel(p.optString("peerId"))
             val result=JSONObject()
             when(action) {
+                "updateInfo","updateManifest","updateDownload","updateChecked","updateInstall" -> {
+                    updateWorker.execute {
+                        try {
+                            val output=updates.command(action,p) { percent ->
+                                ctx.emitDeviceEvent("PyshUpdateProgress",percent)
+                            }
+                            if(action=="updateInstall"){
+                                val screen=activity
+                                val intent=if(output.getBoolean("permission")) {
+                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,android.net.Uri.parse("package:"+app.packageName))
+                                } else {
+                                    val uri=FileProvider.getUriForFile(app,app.packageName+".files",updates.apk)
+                                    Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive")
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                screen.runOnUiThread {
+                                    try {
+                                        check(ctx.currentActivity===screen && SessionService.room==null)
+                                        screen.startActivity(intent)
+                                        promise.resolve(output.toString())
+                                    } catch(e:Exception){ promise.reject("INSTALL","Не удалось запустить установку",e) }
+                                }
+                            } else promise.resolve(output.toString())
+                        } catch(e:Exception){ promise.reject("UPDATE","Ошибка проверки обновления",e) }
+                    }
+                    return
+                }
                 "profile" -> result.put("profile",profiles.getString("user",null)?.let { JSONObject(it) })
                 "saveProfile" -> {
                     check(room==null && json.length<=13000)

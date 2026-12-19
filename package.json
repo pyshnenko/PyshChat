@@ -1,8 +1,9 @@
 {
   "name": "PyshChat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "scripts": {
+    "release:android": "node scripts/release.mjs",
     "android": "react-native run-android",
     "ios": "react-native run-ios",
     "lint": "eslint src App.tsx address.ts index.js __tests__",
