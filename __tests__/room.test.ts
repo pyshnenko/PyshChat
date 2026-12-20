@@ -142,3 +142,77 @@ test('reject malformed profile fields before creating an admission', () => {
   }
   expect(server.pending).toHaveLength(0);
 });
+
+test('room peers can edit and delete only their own messages', () => {
+  const server = new RoomServer();
+  server.handle(peer, join, '123', true);
+  const key = peer + ':' + attempt;
+  const other = 'b'.repeat(64) + ':' + attempt;
+  const change = (op: string, target: string, direct = false) =>
+    server.handle(
+      peer,
+      {
+        ...sync,
+        message: {
+          ...text,
+          messageId: attempt.replace('0', '1'),
+          change: op,
+          target,
+        },
+      },
+      '123',
+      true,
+      1,
+      0,
+      '',
+      direct,
+    );
+  for (const op of ['edit', 'delete']) {
+    expect(change(op, key)).toMatchObject({
+      message: { sender: peer, change: op, target: key },
+    });
+    expect(() => change(op, other)).toThrow();
+    expect(() => change(op, 'bad-key')).toThrow();
+  }
+  expect(() => change('edit', other, true)).toThrow();
+  expect(change('delete', other, true)).toMatchObject({
+    message: { change: 'delete', target: other },
+  });
+  expect(() => change('unknown', key)).toThrow();
+});
+
+test('reply keys, forwarding and captions survive sync, but untrusted quote text does not', () => {
+  const replyTo = peer + ':' + attempt;
+  const value = {
+    ...file,
+    sender: peer,
+    row: 1,
+    replyTo,
+    caption: 'подпись',
+    forwardedFrom: 'A',
+    quote: { text: 'fake' },
+  };
+  const result = incoming({ v: 1, message: value });
+  expect(result).toMatchObject({
+    message: { caption: 'подпись', forwardedFrom: 'A', replyTo },
+  });
+  expect(result).not.toHaveProperty('message.quote');
+  expect(() =>
+    incoming({ v: 1, message: { ...value, replyTo: 'bad' } }),
+  ).toThrow();
+  expect(() =>
+    incoming({ v: 1, message: { ...value, change: 'edit', target: replyTo } }),
+  ).toThrow();
+});
+
+test('caption waits for its upload without blocking unrelated text', () => {
+  const attachment = { ...file, sender: peer };
+  const edit = { change: 'edit', target: peer + ':' + attempt };
+  const data = { attempt, after: 0, queue: [attachment, edit, text] };
+  expect(nextBatch(data).request.message).toEqual(text);
+  expect(
+    nextBatch({ ...data, queue: [attachment, edit], direct: true }).request
+      .message,
+  ).toEqual(attachment);
+  expect(nextBatch({ ...data, queue: [edit] }).request.message).toEqual(edit);
+});

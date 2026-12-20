@@ -11,7 +11,8 @@ function preview(room?: Session) {
   const kind = last.size ? mediaKind(last.text) : undefined;
   return (
     (last.mine ? 'Вы: ' : '') +
-    (kind === 'image' ? 'Фото' : kind === 'video' ? 'Видео' : last.text)
+    (last.caption ??
+      (kind === 'image' ? 'Фото' : kind === 'video' ? 'Видео' : last.text))
   );
 }
 export function ChatList({

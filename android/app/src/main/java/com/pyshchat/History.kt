@@ -6,16 +6,75 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 1) {
+class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, UNIQUE(room,k))")
+        db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
-    @Synchronized fun save(room: String, m: JSONObject, seq: Long) {
-        val db = writableDatabase
-        db.execSQL("INSERT OR IGNORE INTO chat VALUES(?,?,?,?)", arrayOf<Any>(room,m.key(),m.toString(),seq))
-        if (seq > 0) db.execSQL("UPDATE chat SET seq=?,data=? WHERE room=? AND k=? AND seq=0",
-            arrayOf<Any>(seq,m.toString(),room,m.key()))
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if(old<2){
+            db.execSQL("ALTER TABLE chat ADD COLUMN hidden INTEGER DEFAULT 0")
+            db.execSQL("ALTER TABLE chat ADD COLUMN target TEXT")
+        }
+    }
+
+    // Keep rowids stable: peers use them as cursors. Only the timeline filters hidden rows.
+    fun hide(room:String,key:String) {
+        writableDatabase.execSQL("UPDATE chat SET hidden=1 WHERE room=? AND k=?",arrayOf(room,key))
+    }
+    fun visible(room:String,key:String):JSONObject? = readableDatabase.rawQuery(
+        "SELECT data FROM chat WHERE room=? AND k=? AND hidden=0",arrayOf(room,key)
+    ).use { if(it.moveToFirst()) JSONObject(it.getString(0)) else null }
+
+    private fun erased(m:JSONObject)=JSONObject().put("sender",m.getString("sender"))
+        .put("name",m.getString("name")).put("messageId",m.getString("messageId"))
+        .put("text","Сообщение удалено").put("deleted",true)
+
+    // Atomically append an event and project it onto its original. Echoes only acknowledge:
+    // replaying an older edit must not overwrite a newer change or resurrect a deletion.
+    @Synchronized fun save(room:String,m:JSONObject,seq:Long,owner:String,direct:Boolean):JSONObject? {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            val key=m.key()
+            val target=if(m.has("change"))m.getString("target") else null
+            val hidden=if(target!=null || m.optBoolean("deleted"))1 else 0
+            val inserted=db.compileStatement("INSERT OR IGNORE INTO chat(room,k,data,seq,hidden,target) VALUES(?,?,?,?,?,?)").use {
+                it.bindString(1,room)
+                it.bindString(2,key)
+                it.bindString(3,m.toString())
+                it.bindLong(4,seq)
+                it.bindLong(5,hidden.toLong())
+                if(target==null)it.bindNull(6) else it.bindString(6,target)
+                it.executeInsert()!=-1L
+            }
+            var removed:JSONObject?=null
+            if(!inserted && seq>0){
+                db.execSQL("UPDATE chat SET seq=? WHERE room=? AND k=? AND seq=0",arrayOf<Any>(seq,room,key))
+            } else if(inserted && target!=null){
+                val sender=m.getString("sender")
+                val deleting=m.getString("change")=="delete"
+                require(target.startsWith(sender+":") || (deleting && (direct || sender==owner)))
+                val original=db.rawQuery("SELECT data FROM chat WHERE room=? AND k=? AND target IS NULL",arrayOf(room,target)).use {
+                    if(it.moveToFirst()) JSONObject(it.getString(0)) else null
+                }
+                if(original!=null && !original.optBoolean("deleted")){
+                    if(deleting){
+                        removed=original
+                        db.execSQL("UPDATE chat SET hidden=1,data=? WHERE room=? AND k=?",arrayOf(erased(original).toString(),room,target))
+                        // Redact old edits too, including ones still queued for transmission.
+                        val edits=db.rawQuery("SELECT data FROM chat WHERE room=? AND target=? AND k<>?",arrayOf(room,target,key)).use {
+                            buildList { while(it.moveToNext()) add(JSONObject(it.getString(0))) }
+                        }
+                        for(edit in edits)db.execSQL("UPDATE chat SET data=? WHERE room=? AND k=?",arrayOf(erased(edit).toString(),room,edit.key()))
+                    }else{
+                        original.put(if(original.has("version")) "caption" else "text",m.getString("text")).put("edited",true)
+                        db.execSQL("UPDATE chat SET data=? WHERE room=? AND k=?",arrayOf(original.toString(),room,target))
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+            return removed
+        } finally { db.endTransaction() }
     }
     fun list(room: String, condition: String = "1", order: String = "rowid DESC LIMIT 100"): List<JSONObject> =
         readableDatabase.rawQuery("SELECT data,seq,rowid FROM chat WHERE room=? AND $condition ORDER BY $order", arrayOf(room)).use {

@@ -241,7 +241,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 Op.SYNC -> {
                     lastContact=now()
                     if(!direct) { directory=req.getJSONObject("room").getJSONArray("members"); lastRoster=now() }
-                    req.optJSONObject("message")?.let { db.save(local,it,1) }
+                    req.optJSONObject("message")?.let { save(it,1) }
                     val after=req.getLong("after")
                     val next=db.list(local,"rowid > $after","rowid LIMIT 1").firstOrNull()
                     link.send(JSONObject().put("message",next).put("room",req.getJSONObject("room")).put("offers",relay?.take(peer)))
@@ -276,7 +276,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 receive(link,m,pos)
             }
             authorize()
-            db.save(local,m,1)
+            save(m,1)
             link.send(JSONObject().put("pos",size).put("version",m.getString("version")))
         } finally { active.remove(key) }
     }
@@ -339,7 +339,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     require(m.getString("sender") in listOf(peerId,identity.id))
                     m.put("name",if(m.getString("sender")==peerId)title else name)
                 }
-                db.save(local,m,result.getLong("row"))
+                save(m,result.getLong("row"))
             }
         }
     }
@@ -353,6 +353,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 val exchange: (Link)->Unit = { link ->
                     if(sending) link.send(frame(Op.PUT).put("attempt",attempt).put("message",m))
                     while(allowed()) {
+                        if(!db.find(local,key).has("version"))break
                         val saved = part(m).length()
                         if(!sending) link.send(frame(Op.GET).put("attempt",attempt).put("key",key).put("version",version).put("pos",saved))
                         val reply=link.read()
@@ -372,11 +373,11 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 }
                 if(direct) peerLink("file",exchange) else connect(exchange)
             } catch (_: Exception) {
-                if(!admitted || stopped) return@execute
+                if(!admitted || stopped || !db.find(local,key).has("version")) return@execute
                 error="Передача прервана. Загрузка продолжится с сохранённой позиции."
                 if(!sending && !stopped) workers.schedule({ if(admitted && !stopped) transfer(m,false) },4,TimeUnit.SECONDS)
                 if(sending) Thread.sleep(3000)
-            } finally { active.remove(key) }
+            } finally { active.remove(key); if(!db.find(local,key).has("version")){file(m).delete();part(m).delete()} }
         }
     }
     fun download(key: String) {
@@ -389,20 +390,60 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         val m=db.find(local,key)
         return file(m) to m.getString("text")
     }
-    fun send(text: String, uri: Uri? = null) {
+    private fun save(m:JSONObject,seq:Long){
+        db.save(local,m,seq,ownerId,direct)?.let { old ->
+            if(old.has("version")){
+                file(old).delete()
+                part(old).delete()
+                progress.remove(old.key())
+            }
+        }
+    }
+
+    fun change(key:String,action:String,text:String){
+        check(admitted && !stopped)
+        val original=checkNotNull(db.visible(local,key))
+        if(action=="hide"){db.hide(local,key);return}
+        require(action=="delete" || action=="edit")
+        require(original.getString("sender")==identity.id || (action=="delete" && (direct || hosting)))
+        send(if(action=="delete") "Сообщение удалено" else text,change=action,target=key)
+    }
+
+    fun forward(source:String,key:String,destination:String) {
+        check(admitted && !stopped && source!=destination)
+        val from=channel(source)
+        val original=checkNotNull(db.visible(from.local,key))
+        val attachment=if(original.has("version"))from.file(original).also { check(it.isFile) } else null
+        workers.execute {
+            try {
+                val to=if(destination.isEmpty()) this else dialog(destination)
+                check(from.admitted && !from.stopped && db.visible(from.local,key)!=null)
+                to.send(original.getString("text"),forwarded=original,copy=attachment)
+            } catch(_:Exception){error="Не удалось переслать сообщение"}
+        }
+    }
+
+    fun send(text: String, uri: Uri? = null, replyTo:String="", change:String="",target:String="",
+             forwarded:JSONObject?=null,copy:File?=null) {
         check(admitted && !stopped)
         val m=JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",text)
-        val executor = if (uri == null) workers else transfers
+        if(replyTo.isNotEmpty()) m.put("replyTo",replyTo)
+        if(change.isNotEmpty()) m.put("change",change).put("target",target)
+        if(forwarded!=null){
+            m.put("forwardedFrom",forwarded.optString("forwardedFrom",forwarded.getString("name")))
+            if(forwarded.has("caption"))m.put("caption",forwarded.getString("caption"))
+        }
+        val executor = if (uri == null && copy==null) workers else transfers
         executor.execute {
             try {
-                if(uri!=null) {
+                if(uri!=null || copy!=null) {
                     val resolver=ctx.contentResolver
-                    val label=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+                    val label=if(uri==null)text else resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
                         if(it.moveToFirst()) it.getString(0) else null
                     } ?: "Файл"
                     val tmp=File.createTempFile("copy",null,ctx.cacheDir)
                     try {
-                        resolver.openInputStream(uri)!!.use { input ->
+                        (copy?.inputStream() ?: requireNotNull(resolver.openInputStream(requireNotNull(uri)))).use { input ->
                             tmp.outputStream().use { out ->
                                 val buf=ByteArray(65536)
                                 var total=0L
@@ -419,7 +460,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                         check(tmp.renameTo(file(normalize(m))))
                     } finally { tmp.delete() }
                 }
-                db.save(local,normalize(m),if(hosting) 1 else 0)
+                save(normalize(m),if(hosting) 1 else 0)
             } catch (_: Exception) { error="Не удалось отправить. Допустимый размер: от 1 байта до 2 ГиБ." }
         }
     }
@@ -438,8 +479,12 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             result.put("dialogs",summaries)
         }
         val limit=if(selected==peerId)100 else 1
-        result.put("messages",JSONArray(db.list(local,"1","rowid DESC LIMIT $limit").reversed().map { m ->
+        result.put("messages",JSONArray(db.list(local,"hidden=0","rowid DESC LIMIT $limit").reversed().map { m ->
             m.put("mine",m.getString("sender")==identity.id).put("key",m.key())
+            if(m.has("replyTo"))db.visible(local,m.getString("replyTo"))?.let { original ->
+                m.put("quote",JSONObject().put("name",original.getString("name"))
+                    .put("text",original.optString("caption",original.getString("text")).take(160)))
+            }
             if(m.has("version")) {
                 val saved=file(m)
                 m.put("ready",saved.exists()).put("bytes",progress[m.key()] ?: part(m).length())

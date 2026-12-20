@@ -34,7 +34,18 @@ export function nextBatch(raw: unknown) {
   const data = record(raw);
   check(Array.isArray(data.queue));
   const queue = data.queue.map(record);
-  const text = queue.find(m => m.version === undefined);
+  // A caption change must not overtake the initial upload.
+  const text = queue.find(
+    m =>
+      m.version === undefined &&
+      !(
+        m.change === 'edit' &&
+        queue.some(
+          file =>
+            file.version && file.sender + ':' + file.messageId === m.target,
+        )
+      ),
+  );
   const file = queue.find(m => m.version !== undefined);
   return {
     request: {

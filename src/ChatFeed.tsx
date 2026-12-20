@@ -40,11 +40,12 @@ function Poster({ fileKey, peerId }: { fileKey: string; peerId?: string }) {
 }
 const visibility = { itemVisiblePercentThreshold: 35, minimumViewTime: 350 };
 type Props = {
+  menu: (m: Message) => void;
   light: boolean;
   room: Session;
   run: (action: string, data: object) => void;
 };
-export function ChatFeed({ light, room, run }: Props) {
+export function ChatFeed({ light, room, run, menu }: Props) {
   const theme = light ? day : night;
   const [playing, play] = useState('');
   const [viewer, show] = useState<Message>();
@@ -93,6 +94,10 @@ export function ChatFeed({ light, room, run }: Props) {
     [hosting, update],
   );
   const data = room.messages ?? [];
+  useEffect(() => {
+    if (viewer && !room.messages?.some(m => m.key === viewer.key))
+      show(undefined);
+  }, [room.messages, viewer]);
   return (
     <>
       {!data.length ? (
@@ -122,7 +127,12 @@ export function ChatFeed({ light, room, run }: Props) {
             : width;
           const mediaSize = { width: mediaWidth, height: mediaWidth * 0.66 };
           const bubble = (
-            <View
+            <Pressable
+              accessible={!m.size}
+              accessibilityRole="button"
+              accessibilityHint="Открыть меню сообщения"
+              onPress={() => menu(m)}
+              onLongPress={() => menu(m)}
               style={[
                 s.bubble,
                 theme.bubble,
@@ -133,12 +143,28 @@ export function ChatFeed({ light, room, run }: Props) {
               {!room.peerId ? (
                 <Text style={theme.author}>{m.mine ? 'Вы' : m.name}</Text>
               ) : null}
+              {m.forwardedFrom ? (
+                <Text style={theme.author}>Переслано от {m.forwardedFrom}</Text>
+              ) : null}
+              {m.replyTo ? (
+                <View style={[s.quote, { borderColor: theme.author.color }]}>
+                  <Text style={theme.author} numberOfLines={1}>
+                    {m.quote?.name ?? 'Сообщение удалено'}
+                  </Text>
+                  {m.quote ? (
+                    <Text style={theme.muted} numberOfLines={2}>
+                      {m.quote.text}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
               {kind === 'image' ? (
                 <Pressable
                   accessibilityLabel="Увеличить изображение"
+                  onLongPress={() => menu(m)}
                   onPress={() => {
                     play('');
-                    show(m);
+                    show({ ...m, peerId: room.peerId });
                   }}
                 >
                   <Image
@@ -170,6 +196,7 @@ export function ChatFeed({ light, room, run }: Props) {
                   ) : (
                     <Pressable
                       accessibilityLabel="Воспроизвести видео"
+                      onLongPress={() => menu(m)}
                       style={[mediaStyles.media, mediaSize]}
                       onPress={() => {
                         position.current = 0;
@@ -185,7 +212,7 @@ export function ChatFeed({ light, room, run }: Props) {
                 </View>
               ) : null}
               {!kind ? (
-                <Text selectable style={theme.body}>
+                <Text style={theme.body}>
                   {media
                     ? media === 'video'
                       ? 'Видео'
@@ -218,6 +245,20 @@ export function ChatFeed({ light, room, run }: Props) {
                   ) : null}
                 </>
               ) : null}
+              {m.caption ? <Text style={theme.body}>{m.caption}</Text> : null}
+              {m.edited ? (
+                <Text style={[theme.muted, s.edited]}>изменено</Text>
+              ) : null}
+              {kind ? (
+                <Pressable
+                  onPress={() => menu(m)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Меню сообщения"
+                  hitSlop={6}
+                >
+                  <Text style={[theme.author, s.more]}>•••</Text>
+                </Pressable>
+              ) : null}
               {m.mine ? (
                 <Text
                   accessibilityLabel={status}
@@ -230,7 +271,7 @@ export function ChatFeed({ light, room, run }: Props) {
                   {!seq ? '◷' : status === 'Отправлено' ? '✓' : '✓✓'}
                 </Text>
               ) : null}
-            </View>
+            </Pressable>
           );
           if (!showAvatar) return bubble;
           const sender = room.members.find(member => member.id === m.sender);
@@ -256,6 +297,9 @@ export function ChatFeed({ light, room, run }: Props) {
 }
 const s = StyleSheet.create({
   list: { flex: 1 },
+  more: { textAlign: 'right', letterSpacing: 2 },
+  quote: { borderLeftWidth: 3, paddingLeft: 8 },
+  edited: { fontSize: 11 },
   incoming: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   avatar: { marginBottom: 5 },
   checks: { fontSize: 8 },

@@ -5,6 +5,7 @@ import {
   id,
   integer,
   message,
+  messageKey,
   record,
   string,
 } from './protocol';
@@ -173,6 +174,8 @@ export class RoomServer {
             ? undefined
             : message(req.message, peer, g.name);
         check(direct || !m?.version);
+        // A room client may only retract its own message. Private chats have two participants.
+        if (!direct && m?.change) check(m.target?.startsWith(peer + ':'));
         if (!direct && observed && req.directPort) {
           g.endpoint = endpoint({
             address: observed,
@@ -193,9 +196,7 @@ export class RoomServer {
         return { op: req.op, message: m };
       }
       case 'GET': {
-        const key = string(req.key, 101);
-        const [sender, mid] = key.split(':');
-        check(key === fingerprint(sender) + ':' + id(mid));
+        const key = messageKey(req.key);
         return {
           op: req.op,
           key,

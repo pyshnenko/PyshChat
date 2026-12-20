@@ -26,10 +26,9 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { RoomHeader, RoomInfo } from './src/RoomHeader';
-import { IconButton } from './src/MediaViewer';
 import { routeLabel } from './src/direct';
 import { ChatList } from './src/ChatList';
-import { ChatFeed } from './src/ChatFeed';
+import { ChatThread } from './src/ChatThread';
 import { parseAddress } from './address';
 
 import type { Guest, State, Target } from './src/types';
@@ -268,7 +267,7 @@ function Chat() {
         const grants = await PermissionsAndroid.requestMultiple(permissions);
         if (Object.values(grants).some(x => x !== 'granted')) {
           report('Нет разрешения. Включите точку доступа в настройках.');
-          return;
+          return false;
         }
       }
       const result = await call(action, data);
@@ -287,8 +286,10 @@ function Chat() {
         await call('scan');
       }
       set(await call('state', { selected: selected ?? 'list' }));
+      return true;
     } catch (e) {
       report(String(e));
+      return false;
     }
   }
   useEffect(() => {
@@ -505,34 +506,14 @@ function Chat() {
                           {selected && active.error ? (
                             <Text style={s.warn}>{active.error}</Text>
                           ) : null}
-                          <ChatFeed
-                            light={light}
+                          <ChatThread
                             key={active.session}
                             room={active}
+                            group={room}
                             run={channel}
+                            draft={text}
+                            setDraft={setText}
                           />
-                          <View style={s.row}>
-                            <IconButton
-                              icon="attach"
-                              onPress={() => channel('pick')}
-                            />
-                            <TextInput
-                              {...field}
-                              style={[s.input, s.grow]}
-                              multiline
-                              maxLength={3000}
-                              placeholder="Сообщение"
-                              value={text}
-                              onChangeText={setText}
-                            />
-                            <IconButton
-                              icon="send"
-                              onPress={() => {
-                                if (text.trim())
-                                  channel('send', { text: text.trim() });
-                              }}
-                            />
-                          </View>
                         </>
                       )}
                     </>
@@ -742,7 +723,6 @@ const useStyles = themed(c =>
       color: c.text,
     },
     card: { padding: 16, gap: 12, backgroundColor: c.card, borderRadius: 20 },
-    grow: { flex: 1, maxHeight: 120 },
     requests: { maxHeight: 200 },
     qr: { width: '100%', aspectRatio: 1 },
   }),

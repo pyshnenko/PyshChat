@@ -22,6 +22,11 @@ export type Member = Partial<Profile> & {
   online: boolean;
 };
 export type Message = {
+  replyTo?: string;
+  quote?: { name: string; text: string };
+  forwardedFrom?: string;
+  edited?: boolean;
+  caption?: string;
   sender: string;
   peerId?: string;
   row: number;

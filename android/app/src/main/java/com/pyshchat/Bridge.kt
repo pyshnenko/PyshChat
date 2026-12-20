@@ -39,7 +39,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
     private val profiles=app.getSharedPreferences("localProfile",0)
     @Volatile private var photoRequest:Promise?=null
     private val trust=app.getSharedPreferences("trust",0)
-    @Volatile private var picker:Room?=null
+    @Volatile private var picker:Pair<Room,String>?=null
     @Volatile private var invite:JSONObject?=null
     @Volatile private var notice=""
     init {
@@ -58,10 +58,11 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     return
                 }
                 if(requestCode==501) {
-                    val target=picker
+                    val request=picker
+                    val target=request?.first
                     picker=null
                     if(resultCode==Activity.RESULT_OK && target!=null && SessionService.room?.let { runCatching { it.channel(target.peerId) }.getOrNull() }===target)
-                        data?.data?.let { target.send("",it) }
+                        data?.data?.let { target.send("",it,request.second) }
                     return
                 }
                 if(resultCode!=Activity.RESULT_OK) return
@@ -191,8 +192,10 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "forget" -> check(trust.edit().remove(p.getString("key")).commit())
                 "dialog" -> room!!.openDialog(p.getString("peerId"))
                 "disconnect" -> room!!.disconnect(p.getString("id"))
-                "send" -> channel().send(p.getString("text"))
-                "pick" -> { picker=channel(); activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                "send" -> channel().send(p.getString("text"),replyTo=p.optString("replyTo"))
+                "change" -> channel().change(p.getString("key"),p.getString("change"),p.optString("text"))
+                "forward" -> room!!.forward(p.optString("peerId"),p.getString("key"),p.getString("destination"))
+                "pick" -> { picker=channel() to p.optString("replyTo"); activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type="*/*"
                 },501) }

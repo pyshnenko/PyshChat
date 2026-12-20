@@ -35,7 +35,20 @@ export function integer(
   );
   return value;
 }
+export function messageKey(raw: unknown) {
+  const key = string(raw, 101);
+  const [owner, mid] = key.split(':');
+  check(key === fingerprint(owner) + ':' + id(mid));
+  return key;
+}
 export type Message = {
+  change?: 'edit' | 'delete';
+  target?: string;
+  deleted?: boolean;
+  edited?: boolean;
+  replyTo?: string;
+  forwardedFrom?: string;
+  caption?: string;
   messageId: string;
   name: string;
   sender: string;
@@ -51,12 +64,41 @@ export function message(raw: unknown, sender: string, name: string): Message {
     name: string(name, 40),
     text: string(m.text, m.version === undefined ? 3000 : 200),
   };
+  if (m.change !== undefined) {
+    check(
+      m.version === undefined &&
+        m.size === undefined &&
+        (m.change === 'edit' || m.change === 'delete'),
+    );
+    const target = messageKey(m.target);
+    check(target !== sender + ':' + base.messageId);
+    if (m.change === 'edit') check(target.startsWith(sender + ':'));
+    return {
+      ...base,
+      change: m.change,
+      target,
+      text: m.change === 'delete' ? 'Сообщение удалено' : base.text,
+    };
+  }
+  if (m.deleted === true) {
+    check(m.version === undefined && m.size === undefined);
+    return { ...base, deleted: true, text: 'Сообщение удалено' };
+  }
+  const meta = {
+    ...(m.edited === true ? { edited: true } : {}),
+    ...(m.replyTo !== undefined ? { replyTo: messageKey(m.replyTo) } : {}),
+    ...(m.forwardedFrom !== undefined
+      ? { forwardedFrom: string(m.forwardedFrom, 40) }
+      : {}),
+  };
   if (m.version === undefined) {
     check(m.size === undefined);
-    return base;
+    return { ...base, ...meta };
   }
   return {
     ...base,
+    ...meta,
+    ...(m.caption !== undefined ? { caption: string(m.caption, 3000) } : {}),
     version: fingerprint(m.version),
     size: integer(m.size, 1, 2 ** 31),
   };

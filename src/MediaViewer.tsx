@@ -20,6 +20,10 @@ import type { Message } from './types';
 import { mediaType } from './chat';
 
 const icons = {
+  confirm: [
+    'Сохранить изменения',
+    'M9 16.2 4.8 12 3.4 13.4 9 19 21 7 19.6 5.6Z',
+  ],
   attach: ['Прикрепить файл', 'M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z'],
   play: ['Воспроизвести', 'M7 4v16l13-8z'],
   pause: ['Пауза', 'M6 4h4v16H6zM14 4h4v16h-4z'],
@@ -54,7 +58,7 @@ export function IconButton({
       onPress={onPress}
       style={({ pressed }) => [
         s.circle,
-        icon === 'send' && s.send,
+        (icon === 'send' || icon === 'confirm') && s.send,
         icon === 'attach' && s.attach,
         pressed && s.pressed,
       ]}
@@ -62,7 +66,11 @@ export function IconButton({
       <Svg width={24} height={24} viewBox="0 0 24 24">
         <Path
           d={path}
-          fill={icon === 'send' ? colors.onPrimary : colors.text}
+          fill={
+            icon === 'send' || icon === 'confirm'
+              ? colors.onPrimary
+              : colors.text
+          }
         />
       </Svg>
     </Pressable>
