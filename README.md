@@ -1,14 +1,14 @@
 # Pysh Chat · Android
 
-**[Скачать Pysh Chat 0.1.3 для Android](https://github.com/pyshnenko/PyshChat/raw/refs/tags/0.1.3/releases/0.1.3/PyshChat-0.1.3.apk)** · 60,6 МиБ · Android 7.0 и выше
+**[Скачать Pysh Chat 0.1.4 для Android](https://github.com/pyshnenko/PyshChat/raw/refs/tags/0.1.4/releases/0.1.4/PyshChat-0.1.4.apk)** · 60,7 МиБ · Android 7.0 и выше
 
-[APK в репозитории](./releases/0.1.3/PyshChat-0.1.3.apk) · [Сборка и публикация](./deploy/README.md) · [Предыдущая версия 0.1.2](./releases/0.1.2/PyshChat-0.1.2.apk)
+[APK в репозитории](./releases/0.1.4/PyshChat-0.1.4.apk) · [Сборка и публикация](./deploy/README.md) · [Предыдущая версия 0.1.3](./releases/0.1.3/PyshChat-0.1.3.apk)
 
-В 0.1.3 нажмите на сообщение, чтобы ответить с цитатой, переслать, отредактировать или удалить его. Для синхронизации изменений обновите приложение у всех участников комнаты. С версии 0.1.0 установите APK вручную, не удаляя приложение. Начиная с 0.1.1 проверка обновлений доступна внизу экрана «Комнаты рядом».
+**Обновление на Android 13 и новее:** в 0.1.4 мы перешли на постоянную подпись. Если у вас установлена 0.1.3 или более ранняя версия, скачайте и откройте APK вручную поверх установленного приложения. Не удаляйте Pysh Chat, чтобы сохранить профиль и историю.
 
-Автономная тестовая сборка с отладочной подписью. Metro и компьютер не нужны.
+На Android 7–12L сохранена прежняя подпись. Начиная с 0.1.1 проверка обновлений доступна внизу экрана «Комнаты рядом». Для работы приложения Metro и компьютер не нужны.
 
-SHA-256: `8538621648ed414500c5da6606a93e478fd8f857099bff9e802627df1fa1fb6f`
+SHA-256: `6122add3b9c0c8d10acf8eefcbf8d8dda7e379cb9d38ebbac5bfe3f90cf99e1e`
 
 Групповой чат в одной локальной сети. Телефон владельца хранит историю и принимает вложения, остальным не нужен WAN. Владелец видит содержимое общего чата. У личных диалогов отдельные соединения и история. Прототип не проходил приёмку на устройствах. Используйте собственную сеть на земле и тестовые документы.
 
@@ -33,13 +33,13 @@ npm start
 npm run android
 ```
 
-Автономный тестовый APK (release с отладочной подписью шаблона, не для магазина):
+Автономный APK (для release нужны [ключи подписи](./deploy/README.md); для разработки без них используйте debug):
 
 ```powershell
 Push-Location android
 .\gradlew.bat :app:assembleRelease
 Pop-Location
-$apk = 'android/app/build/outputs/apk/release/app-release.apk'
+$apk = 'android/app/build/outputs/signed/app-release.apk'
 jar tf $apk | Select-String 'assets/index.android.bundle'
 adb -s SERIAL install -r $apk
 ```

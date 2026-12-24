@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants, createReadStream } from 'node:fs';
 import {
   copyFile,
   mkdir,
@@ -36,6 +36,7 @@ assert.equal(metadata.applicationId, 'com.pyshchat');
 assert.equal(metadata.elements.length, 1);
 const [{ versionCode, versionName, outputFile }] = metadata.elements;
 assert.equal(versionName, version);
+assert.equal(outputFile, 'app-release-unsigned.apk');
 assert.match(version, /^\d+\.\d+\.\d+$/);
 const changes = await json('deploy/changes.json');
 assert(
@@ -47,7 +48,11 @@ const folder = resolve('releases', version);
 await mkdir(folder, { recursive: true });
 const filename = 'PyshChat-' + version + '.apk';
 const apk = resolve(folder, filename);
-await copyFile(dir + '/' + outputFile, apk);
+await copyFile(
+  'android/app/build/outputs/signed/app-release.apk',
+  apk,
+  constants.COPYFILE_EXCL,
+);
 const size = (await stat(apk)).size;
 assert(size > 0 && size <= 268435456);
 const hash = createHash('sha256');
