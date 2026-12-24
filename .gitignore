@@ -42,6 +42,7 @@ local.properties
 !/releases/0.1.2/PyshChat-0.1.2.apk
 !/releases/0.1.3/PyshChat-0.1.3.apk
 !/releases/0.1.4/PyshChat-0.1.4.apk
+!/releases/0.1.5/PyshChat-0.1.5.apk
 *.aab
 .kotlin/
 

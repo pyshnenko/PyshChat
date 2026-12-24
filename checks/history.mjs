@@ -27,6 +27,14 @@ for (const upgrade of [false, true]) {
       0,
     );
   } else db.exec(sql('CREATE TABLE'));
+  db.exec(sql('CREATE TABLE session_state'));
+  const checkpoint = db.prepare(sql('INSERT OR REPLACE INTO session_state'));
+  checkpoint.run('first');
+  checkpoint.run('latest');
+  assert.equal(
+    db.prepare('SELECT data FROM session_state WHERE id=1').get().data,
+    'latest',
+  );
   const add = db.prepare(sql('INSERT OR IGNORE'));
   const read = () =>
     db
@@ -58,6 +66,19 @@ for (const upgrade of [false, true]) {
       .get().n,
     0,
   );
+  for (let i = 0; i < 100; i++) {
+    add.run('offline', 'key' + i, 'queued', 0, 0, null);
+    add.run('offline', 'key' + i, 'duplicate', 0, 0, null);
+  }
+  const queue = db.prepare(
+    "SELECT k,data FROM chat WHERE room='offline' AND seq=0 ORDER BY rowid LIMIT 100",
+  );
+  assert.equal(queue.all().length, 100);
+  for (const [i, row] of queue.all().entries()) {
+    assert.equal(row.data, 'queued');
+    db.prepare(sql('UPDATE chat SET seq=')).run(i + 1, 'offline', row.k);
+  }
+  assert.equal(queue.all().length, 0);
   db.close();
 }
 console.log(

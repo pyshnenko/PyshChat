@@ -7,12 +7,12 @@ import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 
 @Suppress("DEPRECATION")
-class Discovery(ctx: Context) : NsdManager.DiscoveryListener, NsdManager.RegistrationListener {
+class Discovery(ctx: Context, private val found: ((JSONObject) -> Unit)? = null) : NsdManager.DiscoveryListener, NsdManager.RegistrationListener {
     private val nsd=ctx.getSystemService(NsdManager::class.java)!!
     private val type="_pyshchat._tcp"
     val rooms=ConcurrentHashMap<String,JSONObject>()
     @Volatile var info=""
-    private var scanning=false
+    @Volatile private var scanning=false
     private var published=false
     fun addresses() = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
         .filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { it.hostAddress }
@@ -45,8 +45,12 @@ class Discovery(ctx: Context) : NsdManager.DiscoveryListener, NsdManager.Registr
             override fun onResolveFailed(service: NsdServiceInfo,code:Int) { info="Не удалось получить адрес · обновите поиск" }
             override fun onServiceResolved(service:NsdServiceInfo) {
                 val host=service.host?.hostAddress ?: return
-                if(scanning) rooms[s.serviceName]=JSONObject().put("title",s.serviceName).put("host",host)
+                if(scanning) {
+                    val candidate=JSONObject().put("title",s.serviceName).put("host",host)
                     .put("ownerId",service.attributes["owner"]?.decodeToString() ?: "").put("port",service.port).put("roomId",service.attributes["room"]?.decodeToString() ?: "")
+                    rooms[s.serviceName]=candidate
+                    found?.invoke(candidate)
+                }
             }
         }) }
     }

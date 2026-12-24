@@ -23,7 +23,7 @@ class Link(val socket: SSLSocket) : Closeable {
         input.readFully(bytes)
         return JSONObject(String(bytes, Charsets.UTF_8)).also { require(it.getInt("v")==1) }
     }
-    fun send(m: JSONObject, bytes: ByteArray? = null) {
+    @Synchronized fun send(m: JSONObject, bytes: ByteArray? = null) {
         val data = m.put("v",1).toString().toByteArray()
         require(data.size <= 65536)
         output.writeInt(data.size)

@@ -85,11 +85,7 @@ export function incoming(raw: unknown) {
     room,
   };
 }
-export function retry(keyChanged: boolean) {
-  return keyChanged
-    ? { status: 'Ключ сервера изменился', stop: true }
-    : { status: 'Нет связи · повтор через 3 с', delay: 3000 };
-}
+export { retry } from './connection';
 
 function parseRoom(raw: unknown) {
   const room = record(raw);

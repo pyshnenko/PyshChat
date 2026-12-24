@@ -237,19 +237,27 @@ function Chat() {
     : undefined;
   const channel = (action: string, data: object = {}) =>
     run(action, { ...data, peerId: selected ?? '' });
+  const hadSession = React.useRef(false);
   useEffect(() => {
     if (!state.session?.session) {
+      if (hadSession.current) {
+        // The service notification can end a session without a React action.
+        show('rooms');
+        qr(undefined);
+        call('scan').catch(e => report(String(e)));
+      }
       select('');
       toggle(false);
       setDrafts({});
     }
+    hadSession.current = !!state.session?.session;
   }, [state.session?.session]);
   const light = colors.light;
   async function run(action: string, data: object = {}) {
     try {
       report('');
       if (
-        (action === 'host' || action === 'join') &&
+        (action === 'host' || action === 'join' || action === 'restore') &&
         Number(Platform.Version) >= 33
       ) {
         await PermissionsAndroid.request(
@@ -278,7 +286,7 @@ function Chat() {
         );
       if (action === 'qr') qr(result.image);
       if (action === 'send') setText('');
-      if (action === 'stop') {
+      if (action === 'discard') {
         toggle(false);
         select('');
         qr(undefined);
@@ -313,7 +321,12 @@ function Chat() {
       alive = false;
     };
   }, [selected]);
-  const lobby = !room && (screen === 'rooms' || screen === 'create');
+  const [dismissedBattery, dismissBattery] = useState('');
+  const disconnected =
+    room &&
+    ['reconnecting', 'discovering', 'offline'].includes(room.phase ?? '');
+  const lobby =
+    !state.recovery && !room && (screen === 'rooms' || screen === 'create');
   const join = (target: Target) => run('join', { ...target, name });
   const field = {
     style: s.input,
@@ -382,9 +395,13 @@ function Chat() {
         <SafeAreaView style={[s.page, lobby && s.lobbyPage]}>
           {room ? (
             <RoomHeader
-              list={selected === null}
-              peer={selected ? privatePeer?.name ?? 'Личный чат' : undefined}
-              route={routeLabel(active?.route)}
+              list={room.admitted && selected === null}
+              peer={
+                room.admitted && selected
+                  ? privatePeer?.name ?? 'Личный чат'
+                  : undefined
+              }
+              route={disconnected ? room.status : routeLabel(active?.route)}
               unread={
                 Object.values(room.dialogs ?? {}).some(
                   d => d.unread && d.peerId !== selected,
@@ -411,11 +428,43 @@ function Chat() {
           {error ? <Text style={s.warn}>{error}</Text> : null}
           {room ? (
             <>
+              {room.hosting &&
+              state.battery !== undefined &&
+              state.battery >= 0 &&
+              state.battery <= 15 &&
+              dismissedBattery !== room.session ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => dismissBattery(room.session)}
+                >
+                  <Text style={s.warn}>
+                    Заряд {state.battery}%. Подключите телефон к питанию, иначе
+                    комната отключится у всех. ×
+                  </Text>
+                </Pressable>
+              ) : null}
+              {disconnected ? (
+                <View style={s.row}>
+                  <Text style={[s.label, s.fill]}>
+                    {room.admitted
+                      ? 'Нет связи. Сообщения останутся в очереди.'
+                      : 'Ищем соединение с владельцем.'}
+                  </Text>
+                  <Button
+                    subtle
+                    label="Повторить"
+                    onPress={() => run('retry')}
+                  />
+                </View>
+              ) : null}
               {room.error ? <Text style={s.warn}>{room.error}</Text> : null}
-              {room.status === 'Вас удалили из группы' ? (
+              {room.phase === 'securityError' || room.phase === 'rejected' ? (
                 <View style={s.card}>
+                  <Text style={s.text}>{room.status}</Text>
                   <Text style={s.label}>
-                    Для повторного входа отправьте новую заявку владельцу.
+                    {room.phase === 'securityError'
+                      ? 'Подключение остановлено. Сверьте ключ с владельцем, прежде чем подключаться снова.'
+                      : 'Для повторного входа отправьте новую заявку владельцу.'}
                   </Text>
                   <Button label="К списку комнат" onPress={() => run('stop')} />
                 </View>
@@ -521,6 +570,24 @@ function Chat() {
                 </>
               )}
             </>
+          ) : state.recovery ? (
+            <View style={s.card}>
+              <Text style={s.heading}>
+                {state.recovery.hosting
+                  ? 'Восстановить комнату?'
+                  : 'Вернуться в комнату?'}
+              </Text>
+              <Text style={s.text}>
+                Сеанс «{state.recovery.title}» был прерван. Подключитесь к
+                прежней сети Wi-Fi.
+              </Text>
+              <Button label="Восстановить" onPress={() => run('restore')} />
+              <Button
+                subtle
+                label="Завершить сеанс"
+                onPress={() => run('discard')}
+              />
+            </View>
           ) : screen === 'create' ? (
             <NewRoom
               title={title}

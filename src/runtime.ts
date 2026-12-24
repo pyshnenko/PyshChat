@@ -1,3 +1,4 @@
+import { rediscover, idleDelay } from './connection';
 import { profileFields } from './profile';
 import { DeviceEventEmitter, NativeModules } from 'react-native';
 import { directHost } from './direct';
@@ -24,7 +25,10 @@ const photos = new Map<string, Map<string, string>>();
 const servers = new Map<string, RoomServer>();
 const reads = new Map<string, number>();
 export function markRead(session: string, row: number) {
-  if (current) reads.set(session, Math.max(reads.get(session) ?? 0, row));
+  if (current && row > (reads.get(session) ?? 0)) {
+    reads.set(session, row);
+    api.command('readChanged', JSON.stringify({ session })).catch(() => {});
+  }
 }
 function control(kind: string, session: string, raw: unknown) {
   const data = record(raw);
@@ -40,7 +44,8 @@ function control(kind: string, session: string, raw: unknown) {
     case 'server': {
       let server = servers.get(session);
       if (!server) {
-        server = new RoomServer();
+        check(record(data.request).op === 'JOIN');
+        server = new RoomServer(data.access);
         servers.set(session, server);
       }
       const latest = integer(data.latest);
@@ -107,7 +112,11 @@ function control(kind: string, session: string, raw: unknown) {
         read: Math.min(integer(data.after), reads.get(session) ?? 0),
       });
     case 'retry':
-      return retry(data.changed === true);
+      return retry(data.changed === true, integer(data.failures));
+    case 'rediscover':
+      return rediscover(data);
+    case 'idle':
+      return { delay: idleDelay(integer(data.rounds), data.events === true) };
     default:
       throw new Error('Неизвестная команда');
   }
@@ -126,15 +135,28 @@ DeviceEventEmitter.addListener('PyshControl', (json: string) => {
 });
 
 let current: string | undefined;
+// The foreground service may start React without mounting a screen.
+DeviceEventEmitter.addListener('PyshResume', () => {
+  call('resumeBackground').catch(() => {});
+});
+call('ready')
+  .then(() => call('resumeBackground'))
+  .catch(() => {});
 export async function call(
   action: string,
   payload: object = {},
 ): Promise<State> {
   const data = record(payload);
   const server = current ? servers.get(current) : undefined;
+  const persist = async (s: RoomServer) =>
+    api.command(
+      'access',
+      JSON.stringify({ session: current, access: s.snapshot() }),
+    );
   if (action === 'removeMember') {
     check(server && data.session === current);
     server.remove(fingerprint(data.id));
+    await persist(server);
     await api.command('disconnect', JSON.stringify({ id: data.id }));
     return {};
   }
@@ -147,6 +169,7 @@ export async function call(
       data.accept === true,
       data.remember === true,
     );
+    await persist(server);
     if (data.accept && data.remember)
       await api.command('remember', JSON.stringify({ id: peer, name }));
     return {};
@@ -158,11 +181,13 @@ export async function call(
   ) {
     const peer = data.key.slice(6);
     server?.revoke(peer);
+    if (server) await persist(server);
     if (server) await api.command('disconnect', JSON.stringify({ id: peer }));
   }
   if (action === 'saveProfile') profileFields(payload);
   const result = JSON.parse(await api.command(action, JSON.stringify(payload)));
-  if (action === 'profile') ownProfile = profileFields(result.profile);
+  if (action === 'profile' || action === 'ready')
+    ownProfile = profileFields(result.profile);
   if (action === 'saveProfile') ownProfile = profileFields(payload);
   if (action === 'state') {
     current = result.session?.session;
@@ -215,6 +240,7 @@ export async function call(
     }
   }
   if (action === 'stop' || (action === 'state' && !result.session)) {
+    current = undefined;
     photos.clear();
     servers.clear();
     reads.clear();

@@ -65,7 +65,7 @@ test('send text alongside file and resume from acknowledged cursor', () => {
   ).toMatchObject({ row: 18 });
   expect(joinResult({ v: 1, state: 'denied' }).stop).toBe(true);
   expect(retry(true).stop).toBe(true);
-  expect(retry(false).delay).toBe(3000);
+  expect(retry(false).delay).toBe(0);
   expect(() =>
     invitation({
       v: 1,

@@ -41,7 +41,19 @@ export type Message = {
   ready: boolean;
   busy: boolean;
 };
+export type Stats = {
+  seconds: number;
+  retries: number;
+  relayed: number;
+  latency: number;
+  queued: number;
+  transfers: number;
+  sentBytes: number;
+  receivedBytes: number;
+};
 export type Session = {
+  phase?: import('./connection').ConnectionState;
+  stats?: Stats;
   session: string;
   peerId?: string;
   route?: import('./direct').Route;
@@ -66,6 +78,8 @@ export type Session = {
   messages?: Message[];
 };
 export type State = {
+  recovery?: { title: string; hosting: boolean };
+  battery?: number;
   profile?: Profile;
   photo?: string;
   session?: Session;

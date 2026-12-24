@@ -15,6 +15,7 @@ type Admission = ReturnType<typeof profileFields> & {
   received: number;
   read: number;
   lastSeen: number;
+  events?: boolean;
   attempt: string;
   name: string;
   code: string;
@@ -27,6 +28,25 @@ export class RoomServer {
   private manualOnly = new Set<string>();
   private removedAttempts = new Map<string, string>();
   private attempts: number[] = [];
+  // A one-session grant is tied to both the authenticated key and JOIN nonce.
+  private grants = new Map<string, string>();
+  constructor(saved?: unknown) {
+    if (saved == null) return;
+    const s = record(saved);
+    for (const [peer, attempt] of Object.entries(record(s.grants)))
+      this.grants.set(fingerprint(peer), id(attempt));
+    for (const [peer, attempt] of Object.entries(record(s.removed)))
+      this.removedAttempts.set(fingerprint(peer), id(attempt));
+    check(Array.isArray(s.manual));
+    for (const peer of s.manual) this.manualOnly.add(fingerprint(peer));
+  }
+  snapshot() {
+    return {
+      grants: Object.fromEntries(this.grants),
+      removed: Object.fromEntries(this.removedAttempts),
+      manual: [...this.manualOnly],
+    };
+  }
   members(now = Date.now(), observed = '') {
     return Array.from(this.guests)
       .filter(([, g]) => g.state === 'ok')
@@ -37,7 +57,7 @@ export class RoomServer {
         ...(g.login ? { login: g.login, photo: g.photo } : {}),
         received: g.received,
         read: g.read,
-        online: now - g.lastSeen < 10000,
+        online: now - g.lastSeen < (g.events ? 35000 : 10000),
       }));
   }
   // Each control link gets at most one changed thumbnail per SYNC (64 KiB frame).
@@ -72,11 +92,14 @@ export class RoomServer {
     check(g?.state === 'pending' && g.attempt === attempt);
     g.state = accept ? 'ok' : 'denied';
     g.remember = accept && remember;
+    if (accept) this.grants.set(peer, attempt);
+    else this.grants.delete(peer);
     return g.name;
   }
   remove(peer: string) {
     const guest = this.guests.get(peer);
     check(guest?.state === 'ok');
+    this.grants.delete(peer);
     this.manualOnly.add(peer);
     this.removedAttempts.set(peer, guest.attempt);
     this.guests.delete(peer);
@@ -84,6 +107,8 @@ export class RoomServer {
     for (const cache of this.sent.values()) cache.delete(peer);
   }
   revoke(peer: string) {
+    this.grants.delete(peer);
+    this.manualOnly.add(peer);
     const g = this.guests.get(peer);
     if (g) {
       g.state = 'denied';
@@ -117,7 +142,7 @@ export class RoomServer {
         attempt,
         name,
         code,
-        state: remember ? 'ok' : 'pending',
+        state: remember || this.grants.get(peer) === attempt ? 'ok' : 'pending',
         remember,
       };
       this.guests.set(peer, g);
@@ -164,7 +189,7 @@ export class RoomServer {
           !direct &&
             target !== peer &&
             other?.state === 'ok' &&
-            now - other.lastSeen < 10000,
+            now - other.lastSeen < (other.events ? 35000 : 10000),
         );
         return { op: req.op, target };
       }
@@ -185,10 +210,12 @@ export class RoomServer {
         }
         const after = integer(req.after, 0, latest);
         const read = integer(req.read ?? 0, 0, after);
+        const changed = after > g.received || read > g.read;
+        g.events = req.events === true;
         g.lastSeen = now;
         g.received = Math.max(g.received, after);
         g.read = Math.max(g.read, read);
-        return { op: req.op, after, message: m };
+        return { op: req.op, after, message: m, changed };
       }
       case 'PUT': {
         const m = message(req.message, peer, g.name);

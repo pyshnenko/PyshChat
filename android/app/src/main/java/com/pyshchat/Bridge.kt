@@ -28,6 +28,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
     private val updateWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val previews=java.util.concurrent.Executors.newSingleThreadExecutor()
     override fun invalidate() {
+        if(SessionService.bridge===this)SessionService.bridge=null
         updateWorker.shutdownNow()
         previews.shutdownNow()
         super.invalidate()
@@ -76,7 +77,8 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
     }
     private val requests=java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.CompletableFuture<String>>()
     // Only socket/file workers wait for JS; never block the UI or native module queue.
-    private fun ask(payload:JSONObject):JSONObject {
+    fun requestResume() { ctx.emitDeviceEvent("PyshResume","") }
+    fun ask(payload:JSONObject):JSONObject {
         val id=UUID.randomUUID().toString()
         val reply=java.util.concurrent.CompletableFuture<String>()
         requests[id]=reply
@@ -96,6 +98,25 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
             fun channel()=checkNotNull(room).channel(p.optString("peerId"))
             val result=JSONObject()
             when(action) {
+                "ready" -> {
+                    SessionService.bridge=this
+                    result.put("profile",profiles.getString("user",null)?.let { JSONObject(it) })
+                }
+                "access" -> {
+                    check(room!=null && room.hosting && room.attempt==p.getString("session"))
+                    room.journal.permissions(p.getJSONObject("access"))
+                }
+                "retry" -> room?.wake()
+                "readChanged" -> room?.readChanged(p.getString("session"))
+                "discard" -> if(room==null){
+                    SessionService.restoring=false
+                    db.clearSession()
+                    app.stopService(Intent(app,SessionService::class.java))
+                }
+                "copyStats" -> {
+                    val clipboard=app.getSystemService(android.content.ClipboardManager::class.java)!!
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Pysh Chat",p.getString("text")))
+                }
                 "updateInfo","updateManifest","updateDownload","updateChecked","updateInstall" -> {
                     updateWorker.execute {
                         try {
@@ -140,6 +161,17 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     return
                 }
                 "state" -> {
+                    if(room==null && !SessionService.restoring)db.session()?.let {
+                        result.put("recovery",JSONObject().put("title",it.getString("title")).put("hosting",it.getBoolean("hosting")))
+                    }
+                    if(room?.hosting==true){
+                        val battery=app.registerReceiver(null,android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        if(battery!=null && battery.getIntExtra("plugged",-1)==0) {
+                            val level=battery.getIntExtra("level",-1)
+                            val scale=battery.getIntExtra("scale",100)
+                            if(level>=0 && scale>0)result.put("battery",100*level/scale)
+                        }
+                    }
                     result.put("session",room?.snapshot(p.optString("selected"))).put("info",discovery.info).put("rooms",JSONArray(discovery.rooms.values.toList()))
                         .put("invite",invite).put("notice",notice).put("addresses",JSONArray(discovery.addresses()))
                         .put("trusted",JSONArray(trust.all.map { JSONObject().put("key",it.key).put("value",it.value) }))
@@ -155,12 +187,29 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "local" -> { check(room!!.hosting); room.hotspot.start() }
                 "hotspot" -> runCatching { activity.startActivity(Intent("android.settings.TETHER_SETTINGS")) }
                     .getOrElse { activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
-                "host","join" -> {
+                "host","join","restore","resumeBackground" -> {
+                    val background=action=="resumeBackground"
+                    if(background && (!SessionService.restoring || room!=null)){
+                        promise.resolve("{}")
+                        return
+                    }
                     check(room==null)
-                    val name=p.getString("name").trim()
-                    val title=p.optString("title","Комната").trim()
+                    val saved=if(background || action=="restore")checkNotNull(db.session()) else null
+                    check(saved!=null || db.session()==null)
+                    val args=saved ?: p
+                    val name=args.getString("name").trim()
+                    val title=args.optString("title","Комната").trim()
                     require(name.length in 1..40 && title.length in 1..40)
-                    val next=if(action=="host") Room(::ask,app,identity,db,name,title) else {
+                    val policy:(JSONObject)->JSONObject={ checkNotNull(SessionService.bridge).ask(it) }
+                    val next=if(saved!=null){
+                        val hosting=saved.getBoolean("hosting")
+                        val owner=saved.getString("ownerId")
+                        val id=UUID.fromString(saved.getString("roomId")).toString()
+                        check(saved.getString("device")==identity.id && owner.matches(Regex("[a-f0-9]{64}")))
+                        check(hosting==(owner==identity.id) && hosting==saved.getString("host").isEmpty())
+                        if(!hosting)verifyPin(trust.getString("room:"+id,null),owner)
+                        Room(policy,app,identity,db,name,title,saved.getString("host"),saved.getInt("port"),id,owner,saved=saved)
+                    } else if(action=="host") Room(policy,app,identity,db,name,title) else {
                         val host=p.getString("host").trim()
                         val port=p.getInt("port")
                         require(host.length in 1..253 && port in 1..65535)
@@ -168,18 +217,23 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                         val owner=p.optString("ownerId")
                         require(owner.isEmpty() || owner.matches(Regex("[a-f0-9]{64}")))
                         if(owner.isNotEmpty()) verifyPin(trust.getString("room:"+id,null),owner)
-                        Room(::ask,app,identity,db,name,title,host,port,id,owner)
+                        Room(policy,app,identity,db,name,title,host,port,id,owner)
                     }
                     discovery.stop()
                     discovery=Discovery(app).also { SessionService.discovery=it }
                     try {
-                        next.start()
-                        SessionService.room=next
-                        app.startService(Intent(app,SessionService::class.java))
+                        synchronized(SessionService.Companion){
+                            check(!background || SessionService.restoring)
+                            next.start()
+                            SessionService.room=next
+                            SessionService.restoring=false
+                        }
+                        if(!background)androidx.core.content.ContextCompat.startForegroundService(app,Intent(app,SessionService::class.java))
                         if(next.hosting) runCatching { discovery.publish(next) }.onFailure { discovery.info="Поиск недоступен · используйте QR" }
                         invite=null
                     } catch(e:Exception) {
                         next.close()
+                        if(saved==null)db.clearSession()
                         SessionService.room=null
                         throw e
                     }

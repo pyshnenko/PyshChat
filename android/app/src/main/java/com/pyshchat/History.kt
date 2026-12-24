@@ -6,11 +6,26 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 2) {
+class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
+        createSessionTable(db)
     }
+    private fun createSessionTable(db:SQLiteDatabase) {
+        db.execSQL("CREATE INDEX chat_pending ON chat(room,seq)")
+        db.execSQL("CREATE TABLE session_state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+    }
+    fun session():JSONObject? = readableDatabase.rawQuery("SELECT data FROM session_state WHERE id=1",null).use {
+        if(it.moveToFirst()) JSONObject(it.getString(0)) else null
+    }
+    fun checkpoint(data:JSONObject) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO session_state(id,data) VALUES(1,?)",arrayOf(data.toString()))
+    }
+    fun clearSession() { writableDatabase.delete("session_state",null,null) }
+    fun queued(room:String)=android.database.DatabaseUtils.longForQuery(readableDatabase,
+        "SELECT count(*) FROM chat WHERE room=? AND seq=0",arrayOf(room))
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if(old<3)createSessionTable(db)
         if(old<2){
             db.execSQL("ALTER TABLE chat ADD COLUMN hidden INTEGER DEFAULT 0")
             db.execSQL("ALTER TABLE chat ADD COLUMN target TEXT")

@@ -1,7 +1,16 @@
+import { call } from './runtime';
+import { formatSize } from '../address';
 import { themed } from './theme';
 import { Avatar } from './Avatar';
 import React from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import {
+  ToastAndroid,
+  Alert,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import type { Session } from './types';
 
@@ -107,7 +116,12 @@ export function RoomHeader({
               ? Alert.alert(
                   'Выйти из комнаты?',
                   room.hosting
-                    ? 'Связь прервётся у всех участников.'
+                    ? 'Связь прервётся у всех. Участников в сети: ' +
+                        room.members.filter(m => m.online).length +
+                        '.' +
+                        (room.stats?.transfers
+                          ? ' Активных передач: ' + room.stats.transfers + '.'
+                          : '')
                     : 'Вы отключитесь от общего и личных чатов.',
                   [{ text: 'Отмена' }, { text: 'Выйти', onPress: leave }],
                 )
@@ -127,6 +141,27 @@ export function RoomInfo({
   remove: (id: string) => void;
 }) {
   const { styles: s, colors } = useStyles();
+  const st = room.stats;
+  const summary = st
+    ? [
+        room.hosting ? 'Владелец комнаты' : room.status,
+        'Длительность: ' +
+          Math.floor(st.seconds / 3600) +
+          ' ч ' +
+          (Math.floor(st.seconds / 60) % 60) +
+          ' мин',
+        ...(st.latency >= 0 && room.phase === 'connected'
+          ? ['Последний ответ: ' + st.latency + ' мс']
+          : []),
+        'Повторных попыток: ' + st.retries,
+        'Личных чатов через владельца: ' + st.relayed,
+        'В очереди: ' + st.queued + ' · Передач: ' + st.transfers,
+        'Вложения за запуск: ↑ ' +
+          formatSize(st.sentBytes) +
+          '  ↓ ' +
+          formatSize(st.receivedBytes),
+      ].join('\n')
+    : '';
   return (
     <View style={s.panel}>
       <Text style={s.name}>{room.title}</Text>
@@ -183,6 +218,37 @@ export function RoomInfo({
           ) : null}
         </View>
       ))}
+      {st ? (
+        <View style={s.panel}>
+          <Text style={s.name}>Состояние соединения</Text>
+          <Text style={s.detail} selectable>
+            {summary}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            style={s.row}
+            onPress={() =>
+              call('copyStats', { text: summary })
+                .then(() =>
+                  ToastAndroid.show(
+                    'Диагностика скопирована',
+                    ToastAndroid.SHORT,
+                  ),
+                )
+                .catch(() =>
+                  ToastAndroid.show(
+                    'Не удалось скопировать',
+                    ToastAndroid.SHORT,
+                  ),
+                )
+            }
+          >
+            <Text style={{ color: colors.accent }}>
+              Скопировать диагностику
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
