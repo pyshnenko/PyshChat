@@ -6,11 +6,12 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 4) {
+class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
         createSessionTable(db)
         createReads(db)
+        db.createArchive()
     }
     private fun createReads(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE reads(room TEXT PRIMARY KEY, position INTEGER NOT NULL, baseline INTEGER NOT NULL)")
@@ -52,6 +53,31 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 4) 
             db.execSQL("ALTER TABLE chat ADD COLUMN hidden INTEGER DEFAULT 0")
             db.execSQL("ALTER TABLE chat ADD COLUMN target TEXT")
         }
+        if(old<5)db.createArchive()
+    }
+
+    fun title(room:String,title:String) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO titles(room,title) VALUES(?,?)",arrayOf(room,title))
+    }
+
+    // Preserve sequence numbers and deduplication on rejoin. No network delete event.
+    @Synchronized fun eraseLocal(room:String) {
+        val db=writableDatabase
+        db.beginTransaction()
+        try {
+            check(queued(room)==0L)
+            db.rawQuery("SELECT k FROM chat WHERE room=?",arrayOf(room)).use {
+                while(it.moveToNext()){
+                    val key=it.getString(0)
+                    val marker=JSONObject().put("sender",key.substringBefore(':')).put("messageId",key.substringAfter(':'))
+                        .put("name","Участник").put("text","Сообщение удалено").put("deleted",true)
+                    db.execSQL("UPDATE chat SET data=?,hidden=1,target=NULL WHERE room=? AND k=?",arrayOf(marker.toString(),room,key))
+                }
+            }
+            db.delete("archive","room=?",arrayOf(room))
+            db.delete("titles","room=?",arrayOf(room))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     // Keep rowids stable: peers use them as cursors. Only the timeline filters hidden rows.
@@ -84,6 +110,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 4) 
                 if(target==null)it.bindNull(6) else it.bindString(6,target)
                 it.executeInsert()
             }
+            if(inserted!=-1L && hidden==0)db.indexMessage(room,m)
             var removed:JSONObject?=null
             if(inserted==-1L && seq>0){
                 db.execSQL("UPDATE chat SET seq=? WHERE room=? AND k=? AND seq=0",arrayOf<Any>(seq,room,key))
@@ -97,6 +124,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 4) 
                 if(original!=null && !original.optBoolean("deleted")){
                     if(deleting){
                         removed=original
+                        db.delete("archive","room=? AND k=?",arrayOf(room,target))
                         db.execSQL("UPDATE chat SET hidden=1,data=? WHERE room=? AND k=?",arrayOf(erased(original).toString(),room,target))
                         // Redact old edits too, including ones still queued for transmission.
                         val edits=db.rawQuery("SELECT data FROM chat WHERE room=? AND target=? AND k<>?",arrayOf(room,target,key)).use {
@@ -105,6 +133,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 4) 
                         for(edit in edits)db.execSQL("UPDATE chat SET data=? WHERE room=? AND k=?",arrayOf(erased(edit).toString(),room,edit.key()))
                     }else{
                         original.put(if(original.has("version")) "caption" else "text",m.getString("text")).put("edited",true)
+                        db.indexMessage(room,original)
                         db.execSQL("UPDATE chat SET data=? WHERE room=? AND k=?",arrayOf(original.toString(),room,target))
                     }
                 }

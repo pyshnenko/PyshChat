@@ -22,6 +22,8 @@ export type Member = Partial<Profile> & {
   online: boolean;
 };
 export type Message = {
+  sentAt?: number;
+  archive?: string;
   replyTo?: string;
   quote?: { name: string; text: string };
   forwardedFrom?: string;
@@ -52,6 +54,8 @@ export type Stats = {
   receivedBytes: number;
 };
 export type Session = {
+  more?: boolean;
+  archive?: string;
   phase?: import('./connection').ConnectionState;
   stats?: Stats;
   session: string;
@@ -79,7 +83,27 @@ export type Session = {
   pending?: Guest[];
   messages?: Message[];
 };
+export type ArchiveChat = {
+  archive: string;
+  title: string;
+  direct: boolean;
+  count: number;
+  preview?: string;
+  sentAt?: number;
+  media: number;
+  docs: number;
+  pending: boolean;
+};
+export type StorageInfo = {
+  chats: ArchiveChat[];
+  database: number;
+  days: number;
+  recoverable: boolean;
+};
 export type State = {
+  storage?: StorageInfo;
+  messages?: Message[];
+  more?: boolean;
   peerId?: string;
   alerts?: {
     sound: boolean;

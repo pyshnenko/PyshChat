@@ -1,3 +1,4 @@
+import { Archive } from './src/Archive';
 import { UpdatePanel } from './src/UpdatePanel';
 import { Lobby, NewRoom } from './src/Lobby';
 import { themed } from './src/theme';
@@ -103,6 +104,9 @@ function Chat() {
   }
   const [title, setTitle] = useState('Рабочая группа');
   const [address, setAddress] = useState('');
+  const [archive, setArchive] = useState<
+    false | true | { archive: string; title: string }
+  >(false);
   const [selected, select] = useState<string | null>('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = (state.session?.session ?? '') + ':' + selected;
@@ -314,6 +318,7 @@ function Chat() {
           const target = next.peerId;
           if (alive) {
             if (target !== undefined) {
+              setArchive(false);
               Keyboard.dismiss();
               toggle(false);
               select(target);
@@ -388,6 +393,12 @@ function Chat() {
   ));
   return (
     <View style={s.viewport}>
+      {archive ? (
+        <Archive
+          initial={archive === true ? undefined : archive}
+          close={() => setArchive(false)}
+        />
+      ) : null}
       <StatusBar barStyle={light ? 'dark-content' : 'light-content'} />
       {inChat ? (
         <Image
@@ -550,12 +561,30 @@ function Chat() {
                           />
                         </>
                       ) : details === 'info' ? (
-                        <RoomInfo
-                          room={room}
-                          remove={id =>
-                            run('removeMember', { session: room.session, id })
-                          }
-                        />
+                        <>
+                          {(active ?? room).archive ? (
+                            <Button
+                              label="История · Медиа, документы и ссылки"
+                              onPress={() =>
+                                setArchive({
+                                  archive: (active ?? room).archive!,
+                                  title: (active ?? room).title,
+                                })
+                              }
+                            />
+                          ) : null}
+                          {!selected ? (
+                            <RoomInfo
+                              room={room}
+                              remove={id =>
+                                run('removeMember', {
+                                  session: room.session,
+                                  id,
+                                })
+                              }
+                            />
+                          ) : null}
+                        </>
                       ) : (
                         <>
                           <Text style={s.text}>
@@ -649,6 +678,11 @@ function Chat() {
                 Сеанс «{state.recovery.title}» был прерван. Подключитесь к
                 прежней сети Wi-Fi.
               </Text>
+              <Button
+                subtle
+                label="История переписки"
+                onPress={() => setArchive(true)}
+              />
               <Button label="Восстановить" onPress={() => run('restore')} />
               <Button
                 subtle
@@ -788,6 +822,13 @@ function Chat() {
                     join={join}
                     address={address}
                   />
+                  <View style={s.archiveButton}>
+                    <Button
+                      subtle
+                      label="История переписки"
+                      onPress={() => setArchive(true)}
+                    />
+                  </View>
                   <UpdatePanel />
                   {trusted?.length ? (
                     <View style={s.stack}>{trusted}</View>
@@ -819,6 +860,7 @@ const useStyles = themed(c =>
     fill: { flex: 1 },
     page: { flex: 1, padding: 18, gap: 12 },
     photo: { alignItems: 'center', gap: 10 },
+    archiveButton: { marginTop: 12 },
     lobbyPage: { paddingVertical: 0, gap: 0 },
     lobby: {
       paddingTop: 6,

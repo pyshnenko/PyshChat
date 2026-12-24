@@ -33,10 +33,22 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
         if(SessionService.bridge===this)SessionService.bridge=null
         updateWorker.shutdownNow()
         previews.shutdownNow()
+        archiveWorker.shutdown()
         super.invalidate()
     }
     private val identity by lazy { Identity() }
     private val db by lazy { History(app) }
+    private val archive by lazy { Archive(app,db,identity.id) }
+    private val archiveWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
+    private fun expireFiles() {
+        archiveWorker.execute {
+            runCatching {
+                synchronized(SessionService.Companion) {
+                    if(SessionService.room==null && !SessionService.restoring)archive.expire()
+                }
+            }.onFailure { notice="Не удалось выполнить автоочистку" }
+        }
+    }
     private var discovery=SessionService.discovery ?: Discovery(app).also { SessionService.discovery=it }
     private val activity get()=requireNotNull(ctx.currentActivity)
     private val profiles=app.getSharedPreferences("localProfile",0)
@@ -98,11 +110,36 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
             val p=JSONObject(json)
             val room=SessionService.room
             fun channel()=checkNotNull(room).channel(p.optString("peerId"))
+            fun attachment()=if(p.has("archive"))archive.open(p.getString("archive"),p.getString("key"))
+                else channel().open(p.getString("key"))
             val result=JSONObject()
             when(action) {
                 "ready" -> {
                     SessionService.bridge=this
+                    expireFiles()
                     result.put("profile",profiles.getString("user",null)?.let { JSONObject(it) })
+                }
+                "timeline" -> {
+                    val chat=channel()
+                    check(chat.attempt==p.getString("session"))
+                    chat.timeline(result,100,p.getLong("before"))
+                }
+                "overview","archivePage","clean","retention" -> {
+                    archiveWorker.execute {
+                        try {
+                            if(action=="archivePage") {
+                                promise.resolve(archive.page(p).toString())
+                            } else {
+                                if(action!="overview")synchronized(SessionService.Companion) {
+                                    check(SessionService.room==null && !SessionService.restoring && db.session()==null)
+                                    if(action=="clean")archive.clean(p)
+                                    else { archive.retention(p.getInt("days")); archive.expire() }
+                                }
+                                promise.resolve(result.put("storage",archive.overview()).toString())
+                            }
+                        } catch(e:Exception) { promise.reject("ARCHIVE","Не удалось выполнить действие с историей",e) }
+                    }
+                    return
                 }
                 "access" -> {
                     check(room!=null && room.hosting && room.attempt==p.getString("session"))
@@ -259,6 +296,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 }
                 "stop" -> {
                     SessionService.finishRoom()
+                    expireFiles()
                     app.stopService(Intent(app,SessionService::class.java))
                 }
                 "remember" -> check(trust.edit().putString("guest:"+p.getString("id"),p.getString("name")).commit())
@@ -274,7 +312,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 },501) }
                 "download" -> channel().download(p.getString("key"))
                 "poster" -> {
-                    val (file,_)=channel().open(p.getString("key"))
+                    val (file,_)=attachment()
                     require(file.isFile)
                     previews.execute {
                         runCatching {
@@ -298,7 +336,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     return
                 }
                 "saveDownload","share" -> {
-                    val (file,label)=channel().open(p.getString("key"))
+                    val (file,label)=attachment()
                     check(file.isFile)
                     val name=exportName(label)
                     val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
@@ -324,7 +362,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     activity.startActivity(Intent.createChooser(send,"Поделиться"))
                 }
                 "open" -> {
-                    val (file,name)=channel().open(p.getString("key"))
+                    val (file,name)=attachment()
                     val uri=FileProvider.getUriForFile(app,app.packageName+".files",file,name)
                     val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
                     activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime ?: "*/*")

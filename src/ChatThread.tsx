@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
+import { call } from './runtime';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   Alert,
   Keyboard,
   Modal,
@@ -26,7 +28,39 @@ type Props = {
   run: (action: string, data?: object) => Promise<boolean>;
 };
 
-export function ChatThread({ group, room, draft, setDraft, run }: Props) {
+export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
+  const [pages, setPages] = useState<number[]>([]);
+  const before = pages.at(-1);
+  const [page, setPage] = useState<{
+    before: number;
+    messages?: Message[];
+    more?: boolean;
+  }>();
+  const { session, peerId } = live;
+  useEffect(() => {
+    if (!before) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      if (AppState.currentState === 'active') {
+        try {
+          const data = await call('timeline', { session, peerId, before });
+          if (active) setPage({ ...data, before });
+        } catch {
+          if (active) setPages([]);
+          return;
+        }
+      }
+      if (active) timer = setTimeout(refresh, 1200);
+    };
+    refresh();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [before, session, peerId]);
+  const room = before && page?.before === before ? { ...live, ...page } : live;
+  const pendingPage = !!before && before !== page?.before;
   const { styles: s, colors: c } = useStyles();
   const [key, select] = useState('');
   const [forwarding, forward] = useState(false);
@@ -82,7 +116,10 @@ export function ChatThread({ group, room, draft, setDraft, run }: Props) {
     const ok = editing
       ? await run('change', { key: reference.key, change: 'edit', text })
       : await run('send', { text, replyTo: reference?.key });
-    if (ok) setContext(undefined);
+    if (ok) {
+      setContext(undefined);
+      setPages([]);
+    }
   }
   async function relay(m: Message, destination: string) {
     close();
@@ -98,17 +135,43 @@ export function ChatThread({ group, room, draft, setDraft, run }: Props) {
   }
   return (
     <>
-      <ChatFeed
-        covered={!!selected}
-        room={room}
-        light={c.light}
-        run={run}
-        menu={m => {
-          Keyboard.dismiss();
-          forward(false);
-          select(m.key);
-        }}
-      />
+      {before ? (
+        <View style={s.context}>
+          <Pressable
+            style={s.fill}
+            onPress={() => setPages(p => p.slice(0, -1))}
+          >
+            <Text style={s.accent}>К более новым ↓</Text>
+          </Pressable>
+          <Pressable onPress={() => setPages([])}>
+            <Text style={s.accent}>К последним</Text>
+          </Pressable>
+        </View>
+      ) : null}
+      {pendingPage ? (
+        <Text style={s.muted}>Загружаем сообщения…</Text>
+      ) : (
+        <ChatFeed
+          key={room === live ? 'latest' : String(before)}
+          older={
+            room.more &&
+            (!before || before === page?.before) &&
+            room.messages?.length
+              ? () => setPages(p => [...p, room.messages![0].row])
+              : undefined
+          }
+          historical={!!before}
+          covered={!!selected}
+          room={room}
+          light={c.light}
+          run={run}
+          menu={m => {
+            Keyboard.dismiss();
+            forward(false);
+            select(m.key);
+          }}
+        />
+      )}
       {reference ? (
         <View style={s.context}>
           <View style={s.fill}>

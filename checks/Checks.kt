@@ -11,6 +11,17 @@ fun main(args: Array<String>) {
     check(runCatching { offset("new","old",10,20) }.isFailure)
     check(runCatching { offset("v","v",21,20) }.isFailure)
     val dir=Files.createTempDirectory("pysh").toFile()
+    val old=File(dir,"old")
+    val fresh=File(dir,"fresh.part")
+    try {
+        val cutoff=System.currentTimeMillis()-7*86400000L
+        old.writeText("old")
+        check(old.setLastModified(cutoff-60000L))
+        fresh.writeText("recent")
+        check(eligibleForCleanup(listOf(old),cutoff))
+        check(!eligibleForCleanup(listOf(old,fresh),cutoff))
+        check(eligibleForCleanup(listOf(fresh),null))
+    } finally { old.delete(); fresh.delete() }
     val tmp=File(dir,"video.part")
     val dest=File(dir,"video")
     val count=if("--large" in args) 1000 else 4

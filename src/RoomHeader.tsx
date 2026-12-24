@@ -88,9 +88,11 @@ export function RoomHeader({
         </View>
       ) : null}
       <Pressable
-        disabled={!room.admitted || !!peer}
+        disabled={!room.admitted}
         accessibilityRole="button"
-        accessibilityLabel="Информация о комнате"
+        accessibilityLabel={
+          peer ? 'История личного чата' : 'Информация о комнате'
+        }
         style={s.summary}
         onPress={info}
       >

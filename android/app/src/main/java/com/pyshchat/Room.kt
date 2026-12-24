@@ -206,6 +206,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     @Synchronized private fun initializeReads(baseline:Long=0) {
         if(initialized)return
         db.initialize(local,hosting,baseline)
+        if(direct || hosting)rememberTitle()
         initialized=true
     }
     fun readChanged(session:String,position:Long){
@@ -413,7 +414,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             }
         }
     }
-    private fun file(m: JSONObject) = File(dir,hash((local+m.key()+m.getString("version")).toByteArray()))
+    private fun file(m: JSONObject) = File(dir,attachmentName(local,m))
     private fun part(m: JSONObject) = File(file(m).path+".part")
     private fun block(f: File, pos: Long, size: Long) = RandomAccessFile(f,"r").use {
         it.seek(pos)
@@ -538,7 +539,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 return
             }
             result.optJSONObject("room")?.let {
-                if(!direct) title=it.getString("title")
+                if(!direct) { title=it.getString("title"); rememberTitle() }
                 directory=it.getJSONArray("members")
                 lastRoster=now()
                 lastContact=now()
@@ -622,6 +623,10 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         val m=db.find(local,key)
         return file(m) to m.getString("text")
     }
+    @Volatile private var savedTitle=""
+    private fun rememberTitle(){
+        if(savedTitle!=title){db.title(local,title);savedTitle=title}
+    }
     private fun save(m:JSONObject,seq:Long){
         val (inserted,removed)=db.save(local,m,seq,ownerId,direct)
         if(inserted!=-1L && !m.optBoolean("deleted") && admitted) {
@@ -633,6 +638,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         if(hosting)notifyPeers()
         removed?.let { old ->
             if(old.has("version")){
+                File(ctx.cacheDir,file(old).name+".jpg").delete()
                 file(old).delete()
                 part(old).delete()
                 progress.remove(old.key())
@@ -667,7 +673,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     fun send(text: String, uri: Uri? = null, replyTo:String="", change:String="",target:String="",
              forwarded:JSONObject?=null,copy:File?=null,onQueued:(()->Unit)?=null) {
         check(admitted && !stopped)
-        val m=JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",text)
+        val m=JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",text).put("sentAt",System.currentTimeMillis())
         if(replyTo.isNotEmpty()) m.put("replyTo",replyTo)
         if(change.isNotEmpty()) m.put("change",change).put("target",target)
         if(forwarded!=null){
@@ -715,6 +721,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         val (count,first)=unread()
         result.put("unread",count).put("firstUnread",first).put("read",db.position(local))
         result.put("muted",ctx.getSharedPreferences("alerts",0).getBoolean(local,false))
+        result.put("archive",local)
         result.put("deviceId",identity.id).put("ownerName",name).put("members",directory)
             .put("host",host).put("latest",if(hosting) db.latest(local) else db.cursor(local))
         if(direct) {
@@ -725,7 +732,14 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             result.put("dialogs",summaries).put("stats",statistics())
         }
         val limit=if(selected==peerId)100 else 1
-        result.put("messages",JSONArray(db.list(local,"hidden=0","rowid DESC LIMIT $limit").reversed().map { m ->
+        return timeline(result,limit)
+    }
+
+    fun timeline(result:JSONObject,limit:Int,before:Long=Long.MAX_VALUE):JSONObject {
+        check(admitted && !stopped)
+        val rows=db.list(local,"hidden=0 AND rowid < $before","rowid DESC LIMIT "+(limit+1))
+        result.put("more",rows.size>limit)
+        result.put("messages",JSONArray(rows.take(limit).reversed().map { m ->
             m.put("mine",m.getString("sender")==identity.id).put("key",m.key())
             if(m.has("replyTo"))db.visible(local,m.getString("replyTo"))?.let { original ->
                 m.put("quote",JSONObject().put("name",original.getString("name"))

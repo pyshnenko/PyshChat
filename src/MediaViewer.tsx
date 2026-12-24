@@ -196,7 +196,11 @@ export function MediaViewer({
           return;
         }
       }
-      await call(action, { key: item.key, peerId: item.peerId });
+      await call(action, {
+        key: item.key,
+        peerId: item.peerId,
+        archive: item.archive,
+      });
       if (save) ToastAndroid.show('Сохранено в «Загрузки»', ToastAndroid.SHORT);
     } catch {
       Alert.alert(

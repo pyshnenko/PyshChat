@@ -24,6 +24,10 @@ fun offset(expected: String, actual: String, saved: Long, size: Long): Long {
     require(expected == actual && size in 1..LIMIT && saved in 0..size)
     return saved
 }
+// Retention uses only local write times, not the sender's clock or file name.
+fun eligibleForCleanup(files:List<File>, cutoff:Long?):Boolean =
+    cutoff==null || files.none { it.isFile && (it.lastModified()==0L || it.lastModified()>=cutoff) }
+
 fun messageKey(peer: String, id: String) = "$peer:$id"
 fun receiveBlock(input: java.io.DataInputStream, tmp: File, destination: File, pos: Long, size: Long, expected: String) {
         val bytes = ByteArray(minOf(BLOCK.toLong(),size-pos).toInt())

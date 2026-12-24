@@ -42,6 +42,7 @@ export function messageKey(raw: unknown) {
   return key;
 }
 export type Message = {
+  sentAt?: number;
   change?: 'edit' | 'delete';
   target?: string;
   deleted?: boolean;
@@ -59,6 +60,9 @@ export type Message = {
 export function message(raw: unknown, sender: string, name: string): Message {
   const m = record(raw);
   const base = {
+    ...(m.sentAt === undefined
+      ? {}
+      : { sentAt: integer(m.sentAt, 1, 8640000000000000) }),
     messageId: id(m.messageId),
     sender: fingerprint(sender),
     name: string(name, 40),

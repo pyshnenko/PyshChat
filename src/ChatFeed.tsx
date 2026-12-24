@@ -15,6 +15,7 @@ import { formatSize } from '../address';
 import { Avatar } from './Avatar';
 import { IconButton, MediaViewer, videoControls } from './MediaViewer';
 import { delivery, mediaType, mediaKind } from './chat';
+import { clockLabel, dayLabel } from './history';
 import { readingChat } from './notifications';
 import { call, markRead } from './runtime';
 import type { Message, Session } from './types';
@@ -41,13 +42,23 @@ function Poster({ fileKey, peerId }: { fileKey: string; peerId?: string }) {
 }
 const visibility = { itemVisiblePercentThreshold: 35, minimumViewTime: 350 };
 type Props = {
+  historical: boolean;
+  older?: () => void;
   covered: boolean;
   menu: (m: Message) => void;
   light: boolean;
   room: Session;
   run: (action: string, data: object) => void;
 };
-export function ChatFeed({ covered, light, room, run, menu }: Props) {
+export function ChatFeed({
+  historical,
+  older,
+  covered,
+  light,
+  room,
+  run,
+  menu,
+}: Props) {
   const theme = light ? day : night;
   const [playing, play] = useState('');
   const [viewer, show] = useState<Message>();
@@ -64,9 +75,9 @@ export function ChatFeed({ covered, light, room, run, menu }: Props) {
       !viewer &&
       focused.current &&
       AppState.currentState === 'active';
-    readingChat(session, active);
+    readingChat(session, active && !historical);
     if (active && visible.current) markRead(session, visible.current);
-  }, [session, viewer, covered]);
+  }, [session, viewer, covered, historical]);
   useEffect(() => {
     update();
     const focus = AppState.addEventListener('focus', () => {
@@ -112,13 +123,30 @@ export function ChatFeed({ covered, light, room, run, menu }: Props) {
         <Text style={theme.muted}>Пока нет сообщений. Напишите первым.</Text>
       ) : null}
       <FlatList
+        ListFooterComponent={
+          older ? (
+            <Pressable onPress={older} accessibilityRole="button">
+              <Text style={[s.divider, theme.bubble, theme.author]}>
+                Загрузить более ранние сообщения
+              </Text>
+            </Pressable>
+          ) : null
+        }
         inverted
         data={[...data].reverse()}
         style={s.list}
         keyboardShouldPersistTaps="handled"
         viewabilityConfig={visibility}
         onViewableItemsChanged={onVisible}
-        renderItem={({ item: m }) => {
+        renderItem={({ item: m, index }) => {
+          const previous = data[data.length - 2 - index];
+          const date =
+            m.sentAt &&
+            (!previous || dayLabel(m.sentAt) !== dayLabel(previous.sentAt)) ? (
+              <Text style={[s.divider, theme.bubble, theme.author]}>
+                {dayLabel(m.sentAt)}
+              </Text>
+            ) : null;
           const kind = mediaType(m);
           const media = m.size ? mediaKind(m.text) : undefined;
           const expand = () => {
@@ -267,18 +295,23 @@ export function ChatFeed({ covered, light, room, run, menu }: Props) {
                   <Text style={[theme.author, s.more]}>•••</Text>
                 </Pressable>
               ) : null}
-              {m.mine ? (
-                <Text
-                  accessibilityLabel={status}
-                  style={[
-                    theme.receipt,
-                    status === 'Прочитано' && theme.author,
-                    !!seq && s.checks,
-                  ]}
-                >
-                  {!seq ? '◷' : status === 'Отправлено' ? '✓' : '✓✓'}
-                </Text>
-              ) : null}
+              <View style={s.stamp}>
+                {m.sentAt ? (
+                  <Text style={theme.receipt}>{clockLabel(m.sentAt)}</Text>
+                ) : null}
+                {m.mine ? (
+                  <Text
+                    accessibilityLabel={status}
+                    style={[
+                      theme.receipt,
+                      status === 'Прочитано' && theme.author,
+                      !!seq && s.checks,
+                    ]}
+                  >
+                    {!seq ? '◷' : status === 'Отправлено' ? '✓' : '✓✓'}
+                  </Text>
+                ) : null}
+              </View>
             </Pressable>
           );
           const divider =
@@ -301,8 +334,9 @@ export function ChatFeed({ covered, light, room, run, menu }: Props) {
             bubble
           );
           // An inverted FlatList reverses the cell's direct children.
-          return divider ? (
+          return divider || date ? (
             <View>
+              {date}
               {divider}
               {content}
             </View>
@@ -328,6 +362,12 @@ const s = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 16,
     marginVertical: 8,
+  },
+  stamp: {
+    flexDirection: 'row',
+    gap: 4,
+    alignSelf: 'flex-end',
+    alignItems: 'center',
   },
   list: { flex: 1 },
   more: { textAlign: 'right', letterSpacing: 2 },

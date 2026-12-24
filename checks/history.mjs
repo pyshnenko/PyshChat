@@ -8,8 +8,15 @@ const source = readFileSync(
   ),
   'utf8',
 );
+const archiveSource = readFileSync(
+  new URL(
+    '../android/app/src/main/java/com/pyshchat/Archive.kt',
+    import.meta.url,
+  ),
+  'utf8',
+);
 const queries = Array.from(
-  source.matchAll(/(?:execSQL|compileStatement)\("([^"]+)"/g),
+  (source + archiveSource).matchAll(/(?:execSQL|compileStatement)\("([^"]+)"/g),
   m => m[1],
 );
 const sql = prefix => queries.find(q => q.startsWith(prefix));
@@ -47,7 +54,7 @@ for (const upgrade of [false, true]) {
   add.run('room', 'B:1', 'duplicate', 0, 0, null);
   assert.equal(read().data, 'hello');
   add.run('room', 'B:2', 'edit', 0, 1, 'B:1');
-  db.prepare(sql('UPDATE chat SET data=')).run('edited', 'room', 'B:1');
+  db.prepare(sql('UPDATE chat SET data=? WHERE')).run('edited', 'room', 'B:1');
   db.prepare(sql('UPDATE chat SET seq=')).run(17, 'room', 'B:1');
   assert.equal(read().data, 'edited');
   assert.equal(read().seq, 17);
@@ -106,6 +113,59 @@ for (const upgrade of [false, true]) {
     db.prepare(sql('UPDATE chat SET hidden=1 WHERE')).run(channel, 'peer:3');
     assert.equal(count(), 0);
   }
+  for (const name of [
+    'CREATE TABLE titles',
+    'CREATE TABLE archive',
+    'CREATE INDEX archive_kind',
+    'CREATE INDEX chat_timeline',
+  ])
+    db.exec(sql(name));
+  const index = db.prepare(sql('INSERT OR REPLACE INTO archive'));
+  // Use the production keyset query with the three filter branches.
+  const statements = [
+    ...archiveSource.matchAll(/val sql=([\s\S]*?)\n        db.rawQuery/g),
+  ].map(match => match[1].replace(/"\s*\+\s*"/g, '').replaceAll('"', ''));
+  const page = (kind = '', needle = '', before = Number.MAX_SAFE_INTEGER) =>
+    db
+      .prepare(statements[0].replace('+filter+', kind))
+      .all('a', String(before), needle);
+  const attach = (room, i, seq = i, hidden = 0) => {
+    const key = 'b:' + i;
+    add.run(room, key, 'row' + i, seq, hidden, null);
+    index.run(
+      room,
+      key,
+      i === 5 ? 'привет 100%' : 'msg',
+      i === 8 ? 'media' : 'docs',
+      Number(i === 7),
+      'file' + i,
+    );
+  };
+  for (let i = 1; i <= 126; i++) attach('a', i);
+  attach('b', 127);
+  attach('a', 128, 128, 1);
+  const first = page().slice(0, 50);
+  attach('a', 129, 0);
+  const second = page('', '', first.at(-1).rowid).slice(0, 50);
+  const third = page('', '', second.at(-1).rowid);
+  assert.equal(
+    new Set([...first, ...second, ...third].map(r => r.rowid)).size,
+    126,
+  );
+  assert.equal(page('', 'ПРИВЕТ 100%'.toLowerCase()).length, 1);
+  assert.equal(page(" AND a.kind='media'")[0].data, 'row8');
+  assert.equal(page(' AND a.links=1')[0].data, 'row7');
+  const clean = db.prepare(statements[2]);
+  assert.equal(clean.all('a', 'a', 'b:129', 'b:129').length, 0);
+  assert.deepEqual(
+    clean.all('a', 'a', 'b:8', 'b:8').map(r => r.path),
+    ['file8'],
+  );
+  assert.equal(clean.all('', '', '', '').length, 128);
+  const marker = db.prepare(sql('UPDATE chat SET data=?,hidden=1,target=NULL'));
+  marker.run('marker', 'a', 'b:5');
+  assert.equal(page('', 'привет').length, 0);
+  assert.equal(page('', '', first.at(-1).rowid)[0].rowid, second[0].rowid);
   db.close();
 }
 console.log(
