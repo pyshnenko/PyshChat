@@ -120,7 +120,9 @@ function Chat() {
   const [screen, show] = useState<
     'loading' | 'name' | 'rooms' | 'create' | 'manual'
   >('loading');
-  const [details, toggle] = useState<'invite' | 'info' | false>(false);
+  const [details, toggle] = useState<'invite' | 'info' | 'alerts' | false>(
+    false,
+  );
   const admitted = state.session?.admitted;
   useEffect(() => {
     let lastBack = -Infinity;
@@ -305,8 +307,17 @@ function Chat() {
     async function poll() {
       if (AppState.currentState === 'active') {
         try {
-          const next = await call('state', { selected: selected ?? 'list' });
+          const next = await call('state', {
+            selected: selected ?? 'list',
+            poll: true,
+          });
+          const target = next.peerId;
           if (alive) {
+            if (target !== undefined) {
+              Keyboard.dismiss();
+              toggle(false);
+              select(target);
+            }
             set(next);
             if (next.notice) report(next.notice);
           }
@@ -413,6 +424,10 @@ function Chat() {
               }}
               room={room}
               leave={() => run('stop')}
+              alerts={() => {
+                Keyboard.dismiss();
+                toggle(details === 'alerts' ? false : 'alerts');
+              }}
               info={() => {
                 Keyboard.dismiss();
                 toggle(details === 'info' ? false : 'info');
@@ -458,11 +473,15 @@ function Chat() {
                 </View>
               ) : null}
               {room.error ? <Text style={s.warn}>{room.error}</Text> : null}
-              {room.phase === 'securityError' || room.phase === 'rejected' ? (
+              {room.phase === 'closed' ||
+              room.phase === 'securityError' ||
+              room.phase === 'rejected' ? (
                 <View style={s.card}>
                   <Text style={s.text}>{room.status}</Text>
                   <Text style={s.label}>
-                    {room.phase === 'securityError'
+                    {room.phase === 'closed'
+                      ? 'Чтобы продолжить общение, войдите в новую комнату.'
+                      : room.phase === 'securityError'
                       ? 'Подключение остановлено. Сверьте ключ с владельцем, прежде чем подключаться снова.'
                       : 'Для повторного входа отправьте новую заявку владельцу.'}
                   </Text>
@@ -481,7 +500,56 @@ function Chat() {
                 <>
                   {details ? (
                     <ScrollView contentContainerStyle={s.stack}>
-                      {details === 'info' ? (
+                      {details === 'alerts' && state.alerts ? (
+                        <>
+                          <Text style={s.brand}>Уведомления</Text>
+                          {(
+                            [
+                              ...(active
+                                ? [
+                                    [
+                                      'muted',
+                                      'Отключить для «' + active.title + '»',
+                                      !!active.muted,
+                                    ] as const,
+                                  ]
+                                : []),
+                              ['sound', 'Звук', state.alerts.sound],
+                              ['vibrate', 'Вибрация', state.alerts.vibrate],
+                              [
+                                'private',
+                                'Скрывать на экране блокировки',
+                                state.alerts.private,
+                              ],
+                            ] as const
+                          ).map(([option, label, value]) => (
+                            <View key={option} style={s.row}>
+                              <Text style={[s.text, s.fill]}>{label}</Text>
+                              <Switch
+                                accessibilityLabel={label}
+                                value={value}
+                                onValueChange={v => {
+                                  run('configureAlerts', {
+                                    option,
+                                    value: v,
+                                    peerId: selected ?? '',
+                                  });
+                                }}
+                              />
+                            </View>
+                          ))}
+                          <Text style={s.label}>
+                            {state.alerts.enabled
+                              ? 'Звук, вибрация и приватность действуют для всех чатов. Настройки Android имеют приоритет.'
+                              : 'Уведомления отключены в Android.'}
+                          </Text>
+                          <Button
+                            subtle
+                            label="Настройки Android"
+                            onPress={() => run('systemAlerts')}
+                          />
+                        </>
+                      ) : details === 'info' ? (
                         <RoomInfo
                           room={room}
                           remove={id =>

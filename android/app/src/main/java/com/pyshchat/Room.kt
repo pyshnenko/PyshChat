@@ -48,7 +48,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         journal.peer(peer,false)
         relay?.revoke(peer)
         notifyPeers()
-        dialogs.remove(peer)?.close()
+        dialogs.remove(peer)?.let { it.alert("cancel"); it.close() }
     }
     fun channel(peer:String):Room {
         if(peer.isEmpty()) return this
@@ -176,6 +176,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     private val sentBytes=java.util.concurrent.atomic.AtomicLong()
     private val receivedBytes=java.util.concurrent.atomic.AtomicLong()
     // Only negotiated SYNC sockets may receive wake frames, never file streams.
+    private val endSubscribers=ConcurrentHashMap.newKeySet<Link>()
     private val subscribers=ConcurrentHashMap<Link,java.util.concurrent.atomic.AtomicBoolean>()
     private fun notifyPeers(except:Link?=null) {
         subscribers.forEach { (link,pending) ->
@@ -188,8 +189,30 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             }
         }
     }
-    fun readChanged(session:String){
+    var alerts: (JSONObject)->Unit = {}
+    private fun alert(kind:String,data:JSONObject=JSONObject()) {
+        if(stopped)return
+        val root=parent ?: this
+        runCatching { root.alerts(data.put("kind",kind).put("session",root.attempt)
+            .put("channel",attempt).put("peerId",peerId).put("title",title)) }
+    }
+    val notificationKey get()=local
+    fun unreadMessage(key:String,position:Long):Boolean {
+        val first=unread().second
+        return first>0 && position>=first && db.visible(local,key)!=null
+    }
+    fun unread()=db.unread(local,hosting,identity.id)
+    private var initialized=false
+    @Synchronized private fun initializeReads(baseline:Long=0) {
+        if(initialized)return
+        db.initialize(local,hosting,baseline)
+        initialized=true
+    }
+    fun readChanged(session:String,position:Long){
         val channel=if(session==attempt)this else dialogs.values.firstOrNull { it.attempt==session } ?: return
+        if(!channel.admitted || position<=0)return
+        channel.db.advance(channel.local,position)
+        channel.alert("read")
         if(channel.hosting)channel.notifyPeers() else channel.wake()
     }
     private val outgoingFiles=ConcurrentHashMap.newKeySet<Link>()
@@ -270,6 +293,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     fun start() {
         if(!direct) directPort=transport.listen(0) { acceptDirect(it) }
         if(direct) {
+            initializeReads()
             admitted=true
             if(hosting){
                 // The room owner can signal its own dialog on the existing client connection.
@@ -282,6 +306,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         if (hosting) {
             if(roomId.isEmpty()) roomId = UUID.randomUUID().toString()
             ownerId = identity.id
+            initializeReads()
             relay=Relay()
             port = transport.listen(port) { serve(it,it.peer()) }
             admitted = true
@@ -296,7 +321,8 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     break
                 }
                 catch (e:Exception) {
-                    if(stopped || phase=="rejected" || phase=="securityError") break
+                    if(ownerEnded){finishRemote();break}
+                    if(stopped || phase=="closed" || phase=="rejected" || phase=="securityError") break
                     val changed = generateSequence<Throwable>(e) { it.cause }.any { it.message=="Ключ сервера изменился" }
                     if(changed) keyChanged=true
                     val decision=runCatching { ask("retry",JSONObject().put("changed",changed).put("failures",failures)) }.getOrNull()
@@ -325,6 +351,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             if(req.getString("op")=="JOIN") req.put("name",title)
         }
         return ask("server",JSONObject()
+        .put("read",if(req.optString("op")=="SYNC")db.position(local) else 0)
         .put("access",if(!direct && req.optString("op")=="JOIN") journal.access else null)
         .put("direct",direct).put("observed",link.socket.inetAddress.hostAddress)
         .put("wake",dialogs.containsKey(peer))
@@ -338,11 +365,13 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         try { serveRequests(link,peer) }
         finally {
             outgoingFiles.remove(link)
+            endSubscribers.remove(link)
             if(subscribers.remove(link)!=null)notifyPeers()
         }
     }
     private fun serveRequests(link: Link,peer:String) {
         var events=false
+        var supportsEnd=false
         if(!direct) link.send(JSONObject().put("roomId",roomId).put("hostId",identity.id).put("ownerId",ownerId))
         while(!stopped) {
             val raw=link.read()
@@ -359,11 +388,15 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 }
                 Op.JOIN -> {
                     events=raw.optBoolean("events")
-                    link.send(req.getJSONObject("reply").put("events",events))
+                    supportsEnd=!direct && events && raw.optBoolean("roomEnd")
+                    val answer=req.getJSONObject("reply").put("events",events)
+                    if(!direct && answer.optString("state")=="ok")answer.put("baseline",db.latest(local))
+                    link.send(answer)
                 }
                 Op.SYNC -> {
                     if(events) link.socket.soTimeout=40000
                     val fresh=events && subscribers.putIfAbsent(link,java.util.concurrent.atomic.AtomicBoolean())==null
+                    if(fresh && supportsEnd)endSubscribers.add(link)
                     if(fresh || req.optBoolean("changed"))notifyPeers(link)
                     lastContact=now()
                     if(!direct) { directory=req.getJSONObject("room").getJSONArray("members"); lastRoster=now(); restoreDialogs() } else { resumeFiles() }
@@ -423,7 +456,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         phase=reason
         status=label
         search?.stop()
-        if(!direct) journal.finish()
+        if(!direct) { journal.finish(); alert("clear") }
         dialogs.values.forEach { it.close() }
         dialogs.clear()
         transport.close()
@@ -431,6 +464,13 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         inbound.shutdownNow()
         workers.shutdown()
     }
+    @Volatile private var ownerEnded=false
+    private fun finishRemote() {
+        if(stopped || phase=="closed")return
+        terminate("closed","Владелец завершил комнату")
+        alert("ended")
+    }
+    private var requested=false
     private fun sync(link: Link) {
         search?.stop()
         search=null
@@ -438,7 +478,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         var events=false
         idle=0
         while(!stopped) {
-            link.send(frame(Op.JOIN).put("attempt",attempt).put("name",name).put("profile",profile).put("events",true))
+            link.send(frame(Op.JOIN).put("attempt",attempt).put("name",name).put("profile",profile).put("events",true).put("roomEnd",!direct))
             val answer=link.read()
             events=answer.optBoolean("events")
             val decision=ask("join",answer)
@@ -448,9 +488,13 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             phase=if(admitted)"synchronizing" else "pending"
             if(admitted)status="Синхронизация…"
             if(admitted) {
+                initializeReads(answer.optLong("baseline").coerceIn(0L,9007199254740991L))
+                if(requested && !direct)alert("approved")
+                requested=false
                 if(!direct && decision.optBoolean("remember")) trust.edit().putString("room:"+roomId,ownerId).apply()
                 break
             }
+            requested=true
             Thread.sleep(decision.getLong("delay"))
         }
         val responses=if(events)ArrayBlockingQueue<JSONObject>(1) else null
@@ -460,6 +504,12 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 try {
                     while(!stopped) {
                         val packet=link.read()
+                        if(!direct && packet.optString("op")=="ROOM_END") {
+                            ownerEnded=true
+                            responses.offer(JSONObject())
+                            wake()
+                            return@execute
+                        }
                         if(packet.optString("op")=="WAKE") wake()
                         else check(responses.offer(packet))
                     }
@@ -470,14 +520,16 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             }
         }
         while(!stopped) {
+            if(ownerEnded){finishRemote();return}
             check(allowed())
-            val batch=ask("batch",JSONObject().put("direct",direct).put("directPort",directPort)
+            val batch=ask("batch",JSONObject().put("read",db.position(local)).put("direct",direct).put("directPort",directPort)
                 .put("lan",link.socket.localAddress.hostAddress).put("attempt",attempt).put("after",db.cursor(local))
                 .put("queue",JSONArray(db.list(local,"seq=0","rowid LIMIT 100"))))
             batch.optJSONObject("file")?.let { transfer(it,true) }
             val start=now()
             link.send(batch.getJSONObject("request").put("events",events))
             val reply=if(responses==null)link.read() else responses.poll(15,TimeUnit.SECONDS) ?: throw java.net.SocketTimeoutException()
+            if(ownerEnded){finishRemote();return}
             if(!reply.has("v"))throw EOFException()
             latency=now()-start
             val result=ask("incoming",reply)
@@ -544,7 +596,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                         } else {
                             require(pos==saved)
                             receive(link,m,pos)
-                            if(file(m).exists()) { progress[key]=size; journal.download(peerId,key,false); break }
+                            if(file(m).exists()) { progress[key]=size; journal.download(peerId,key,false); alert("download",JSONObject().put("file",m.getString("text"))); break }
                         }
                     }
                 }
@@ -571,7 +623,13 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         return file(m) to m.getString("text")
     }
     private fun save(m:JSONObject,seq:Long){
-        val removed=db.save(local,m,seq,ownerId,direct)
+        val (inserted,removed)=db.save(local,m,seq,ownerId,direct)
+        if(inserted!=-1L && !m.optBoolean("deleted") && admitted) {
+            if(m.has("change"))alert("changed",JSONObject().put("key",m.getString("target")))
+            else if(m.getString("sender")!=identity.id)
+                alert("message",JSONObject().put("message",m).put("key",m.key())
+                    .put("position",if(hosting)inserted else seq))
+        }
         if(hosting)notifyPeers()
         removed?.let { old ->
             if(old.has("version")){
@@ -586,7 +644,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     fun change(key:String,action:String,text:String){
         check(admitted && !stopped)
         val original=checkNotNull(db.visible(local,key))
-        if(action=="hide"){db.hide(local,key);return}
+        if(action=="hide"){db.hide(local,key);alert("changed",JSONObject().put("key",key));return}
         require(action=="delete" || action=="edit")
         require(original.getString("sender")==identity.id || (action=="delete" && (direct || hosting)))
         send(if(action=="delete") "Сообщение удалено" else text,change=action,target=key)
@@ -607,7 +665,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
 
     fun send(text: String, uri: Uri? = null, replyTo:String="", change:String="",target:String="",
-             forwarded:JSONObject?=null,copy:File?=null) {
+             forwarded:JSONObject?=null,copy:File?=null,onQueued:(()->Unit)?=null) {
         check(admitted && !stopped)
         val m=JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",text)
         if(replyTo.isNotEmpty()) m.put("replyTo",replyTo)
@@ -644,6 +702,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     } finally { tmp.delete() }
                 }
                 save(normalize(m),if(hosting) 1 else 0)
+                onQueued?.invoke()
                 wake()
             } catch (_: Exception) { error="Не удалось отправить. Допустимый размер: от 1 байта до 2 ГиБ." }
         }
@@ -653,6 +712,9 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             .put("phase",phase).put("admitted",admitted).put("code",code(identity.id)).put("port",port)
             .put("roomId",roomId).put("ownerId",ownerId).put("title",title).put("hotspot",hotspot.info)
         if(!admitted) return result
+        val (count,first)=unread()
+        result.put("unread",count).put("firstUnread",first).put("read",db.position(local))
+        result.put("muted",ctx.getSharedPreferences("alerts",0).getBoolean(local,false))
         result.put("deviceId",identity.id).put("ownerName",name).put("members",directory)
             .put("host",host).put("latest",if(hosting) db.latest(local) else db.cursor(local))
         if(direct) {
@@ -678,6 +740,22 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             m
         }))
         return result
+    }
+    // Only explicit owner exit, never a dropped socket. Bound the final flush off the UI thread.
+    fun finish() {
+        stopped=true
+        val links=endSubscribers.toList()
+        if(!hosting || links.isEmpty()){close();return}
+        val sent=CountDownLatch(links.size)
+        links.forEach { link ->
+            runCatching { inbound.execute {
+                try { runCatching { link.send(JSONObject().put("op","ROOM_END")) } }
+                finally { sent.countDown() }
+            } }
+        }
+        Thread {
+            try { sent.await(350,TimeUnit.MILLISECONDS) } finally { close() }
+        }.start()
     }
     override fun close() {
         stopped=true

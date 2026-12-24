@@ -58,7 +58,9 @@ export type Session = {
   peerId?: string;
   route?: import('./direct').Route;
   dialogs?: Record<string, Session>;
-  unread?: boolean;
+  unread?: number;
+  firstUnread?: number;
+  muted?: boolean;
   host: string;
   roomId: string;
   ownerId: string;
@@ -78,6 +80,13 @@ export type Session = {
   messages?: Message[];
 };
 export type State = {
+  peerId?: string;
+  alerts?: {
+    sound: boolean;
+    vibrate: boolean;
+    private: boolean;
+    enabled: boolean;
+  };
   recovery?: { title: string; hosting: boolean };
   battery?: number;
   profile?: Profile;

@@ -35,7 +35,7 @@ for (const upgrade of [false, true]) {
     db.prepare('SELECT data FROM session_state WHERE id=1').get().data,
     'latest',
   );
-  const add = db.prepare(sql('INSERT OR IGNORE'));
+  const add = db.prepare(sql('INSERT OR IGNORE INTO chat'));
   const read = () =>
     db
       .prepare(
@@ -79,6 +79,33 @@ for (const upgrade of [false, true]) {
     db.prepare(sql('UPDATE chat SET seq=')).run(i + 1, 'offline', row.k);
   }
   assert.equal(queue.all().length, 0);
+  db.exec(sql('CREATE TABLE reads'));
+  const init = db.prepare(sql('INSERT OR IGNORE INTO reads'));
+  const advance = db.prepare(sql('UPDATE reads'));
+  const query = source.match(/"SELECT count\(\*\),min[^"]+"/)[0].slice(1, -1);
+  for (const column of ['rowid', 'seq']) {
+    const channel = 'chat-' + column;
+    const count = () =>
+      db
+        .prepare(query.replaceAll('$column', column))
+        .get(channel, channel, 'mine:%')['count(*)'];
+    const insert = (key, n, hidden = 0) =>
+      Number(add.run(channel, key, 'text', n, hidden, null).lastInsertRowid);
+    const old = insert('peer:0', 10);
+    init.run(channel, column === 'rowid' ? old : 10);
+    const first = insert('peer:1', 11);
+    insert('peer:1', 11);
+    insert('peer:2', 12, 1);
+    insert('peer:3', 13);
+    insert('mine:4', 14);
+    assert.equal(count(), 2);
+    advance.run(column === 'rowid' ? first : 11, channel);
+    advance.run(1, channel);
+    init.run(channel, 99999);
+    assert.equal(count(), 1);
+    db.prepare(sql('UPDATE chat SET hidden=1 WHERE')).run(channel, 'peer:3');
+    assert.equal(count(), 0);
+  }
   db.close();
 }
 console.log(

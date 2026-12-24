@@ -9,7 +9,7 @@ $stdlib = (Get-ChildItem "$lib/kotlin-stdlib-2*.jar" | Select-Object -First 1).F
 $src = 'android/app/src/main/java/com/pyshchat'
 $java = "$env:JAVA_HOME/bin/java.exe"
 $classes = 'android/build/standalone-checks'
-& $java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$stdlib;$env:ANDROID_HOME/platforms/android-36/android.jar" -d $classes (Get-ChildItem "$src/*.kt" -Exclude Main*,Bridge.kt,SessionService.kt).FullName checks/Checks.kt
+& $java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$stdlib;$env:ANDROID_HOME/platforms/android-36/android.jar" -d $classes (Get-ChildItem "$src/*.kt" -Exclude Main*,Bridge.kt,SessionService.kt,Alerts.kt).FullName checks/Checks.kt
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $options = if ($Large) { '--large' } else { '--small' }
 & $java -cp "$classes;$stdlib" com.pyshchat.ChecksKt $options

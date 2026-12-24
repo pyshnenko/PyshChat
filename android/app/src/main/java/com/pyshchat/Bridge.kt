@@ -24,6 +24,8 @@ class ChatPackage : ReactPackage {
 
 class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule(ctx) {
     private val app=ctx.applicationContext
+    val alerts=Alerts(app) { ctx.emitDeviceEvent("PyshDecision",it.toString()) }
+    fun emitAlert(event:JSONObject) { ctx.emitDeviceEvent("PyshAlert",event.toString()) }
     private val updates=Updates(app)
     private val updateWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
     private val previews=java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -107,7 +109,12 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     room.journal.permissions(p.getJSONObject("access"))
                 }
                 "retry" -> room?.wake()
-                "readChanged" -> room?.readChanged(p.getString("session"))
+                "readChanged" -> room?.readChanged(p.getString("session"),p.getLong("position"))
+                "alert" -> alerts.show(p)
+                "configureAlerts" -> alerts.configure(checkNotNull(room),p)
+                "systemAlerts" -> activity.startActivity(if(android.os.Build.VERSION.SDK_INT>=26)
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,app.packageName)
+                    else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+app.packageName)))
                 "discard" -> if(room==null){
                     SessionService.restoring=false
                     db.clearSession()
@@ -164,6 +171,17 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     if(room==null && !SessionService.restoring)db.session()?.let {
                         result.put("recovery",JSONObject().put("title",it.getString("title")).put("hosting",it.getBoolean("hosting")))
                     }
+                    var selected=p.optString("selected")
+                    if(room!=null) {
+                        result.put("alerts",alerts.settings())
+                        val dest=MainActivity.destination.get()
+                        if(p.optBoolean("poll") && dest!=null && room.admitted && dest.first==room.attempt &&
+                            runCatching { room.channel(dest.second) }.isSuccess &&
+                            MainActivity.destination.compareAndSet(dest,null)) {
+                            selected=dest.second
+                            result.put("peerId",selected)
+                        }
+                    }
                     if(room?.hosting==true){
                         val battery=app.registerReceiver(null,android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                         if(battery!=null && battery.getIntExtra("plugged",-1)==0) {
@@ -172,7 +190,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                             if(level>=0 && scale>0)result.put("battery",100*level/scale)
                         }
                     }
-                    result.put("session",room?.snapshot(p.optString("selected"))).put("info",discovery.info).put("rooms",JSONArray(discovery.rooms.values.toList()))
+                    result.put("session",room?.snapshot(selected)).put("info",discovery.info).put("rooms",JSONArray(discovery.rooms.values.toList()))
                         .put("invite",invite).put("notice",notice).put("addresses",JSONArray(discovery.addresses()))
                         .put("trusted",JSONArray(trust.all.map { JSONObject().put("key",it.key).put("value",it.value) }))
                     notice=""
@@ -224,6 +242,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     try {
                         synchronized(SessionService.Companion){
                             check(!background || SessionService.restoring)
+                            next.alerts={ SessionService.bridge?.emitAlert(it) }
                             next.start()
                             SessionService.room=next
                             SessionService.restoring=false

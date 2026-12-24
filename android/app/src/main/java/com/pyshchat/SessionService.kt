@@ -17,7 +17,7 @@ class SessionService : Service() {
             restoring=false
             discovery?.stop()
             room?.journal?.finish()
-            room?.close()
+            room?.let { runCatching { bridge?.alerts?.clear() }; it.finish() }
             room=null
         }
     }
@@ -35,7 +35,7 @@ class SessionService : Service() {
         override fun run(){
             val active=room
             if(active==null && !restoring){stopSelf();return}
-            if(active?.phase=="securityError" || active?.phase=="rejected"){stopSelf();return}
+            if(active?.phase=="closed" || active?.phase=="securityError" || active?.phase=="rejected"){stopSelf();return}
             val text=active?.let {
                 if(it.hosting)"Вы ведёте комнату · В сети: "+it.onlineCount()
                 else it.status
@@ -68,12 +68,16 @@ class SessionService : Service() {
     override fun onCreate() {
         super.onCreate()
         if(Build.VERSION.SDK_INT>=26)getSystemService(NotificationManager::class.java)!!.createNotificationChannel(
-            NotificationChannel(channel,"Локальная связь",NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(channel,"Локальная связь",NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         runCatching { connectivity.registerNetworkCallback(NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(),callback) }
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val cmd=intent?.action
+        if(cmd=="reply" || cmd=="accept" || cmd=="deny") {
+            runCatching { bridge?.alerts?.act(requireNotNull(intent)) }
+            return if(room==null){stopSelf();START_NOT_STICKY} else START_STICKY
+        }
         if(cmd=="stop" || cmd=="confirm"){
             val now=android.os.SystemClock.elapsedRealtime()
             if(room?.hosting==true && (cmd!="confirm" || now>=confirmUntil)){

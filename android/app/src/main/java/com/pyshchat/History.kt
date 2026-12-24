@@ -6,10 +6,31 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 3) {
+class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
         createSessionTable(db)
+        createReads(db)
+    }
+    private fun createReads(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE reads(room TEXT PRIMARY KEY, position INTEGER NOT NULL, baseline INTEGER NOT NULL)")
+    }
+    // Host cursors are SQLite rowids; client cursors are the corresponding server sequence.
+    // A history baseline suppresses old alerts without claiming a read receipt.
+    fun initialize(room:String, hosting:Boolean, baseline:Long=0) {
+        val previous=if(hosting) latest(room) else cursor(room)
+        writableDatabase.execSQL("INSERT OR IGNORE INTO reads(room,position,baseline) VALUES(?,0,?)",arrayOf<Any>(room,maxOf(previous,baseline)))
+    }
+    fun position(room:String)=android.database.DatabaseUtils.longForQuery(readableDatabase,
+        "SELECT coalesce(max(position),0) FROM reads WHERE room=?", arrayOf(room))
+    fun advance(room:String,position:Long) {
+        writableDatabase.execSQL("UPDATE reads SET position=max(position,?) WHERE room=?",arrayOf<Any>(position,room))
+    }
+    fun unread(room:String,hosting:Boolean,self:String):Pair<Int,Long> {
+        val column=if(hosting)"rowid" else "seq"
+        return readableDatabase.rawQuery(
+            "SELECT count(*),min($column) FROM chat WHERE room=? AND $column>(SELECT max(position,baseline) FROM reads WHERE room=?) AND hidden=0 AND k NOT LIKE ?",
+            arrayOf(room,room,self+":%")).use { it.moveToFirst(); it.getInt(0) to it.getLong(1) }
     }
     private fun createSessionTable(db:SQLiteDatabase) {
         db.execSQL("CREATE INDEX chat_pending ON chat(room,seq)")
@@ -25,6 +46,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 3) 
     fun queued(room:String)=android.database.DatabaseUtils.longForQuery(readableDatabase,
         "SELECT count(*) FROM chat WHERE room=? AND seq=0",arrayOf(room))
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if(old<4)createReads(db)
         if(old<3)createSessionTable(db)
         if(old<2){
             db.execSQL("ALTER TABLE chat ADD COLUMN hidden INTEGER DEFAULT 0")
@@ -46,7 +68,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 3) 
 
     // Atomically append an event and project it onto its original. Echoes only acknowledge:
     // replaying an older edit must not overwrite a newer change or resurrect a deletion.
-    @Synchronized fun save(room:String,m:JSONObject,seq:Long,owner:String,direct:Boolean):JSONObject? {
+    @Synchronized fun save(room:String,m:JSONObject,seq:Long,owner:String,direct:Boolean):Pair<Long,JSONObject?> {
         val db=writableDatabase
         db.beginTransaction()
         try {
@@ -60,12 +82,12 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 3) 
                 it.bindLong(4,seq)
                 it.bindLong(5,hidden.toLong())
                 if(target==null)it.bindNull(6) else it.bindString(6,target)
-                it.executeInsert()!=-1L
+                it.executeInsert()
             }
             var removed:JSONObject?=null
-            if(!inserted && seq>0){
+            if(inserted==-1L && seq>0){
                 db.execSQL("UPDATE chat SET seq=? WHERE room=? AND k=? AND seq=0",arrayOf<Any>(seq,room,key))
-            } else if(inserted && target!=null){
+            } else if(inserted!=-1L && target!=null){
                 val sender=m.getString("sender")
                 val deleting=m.getString("change")=="delete"
                 require(target.startsWith(sender+":") || (deleting && (direct || sender==owner)))
@@ -88,7 +110,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 3) 
                 }
             }
             db.setTransactionSuccessful()
-            return removed
+            return inserted to removed
         } finally { db.endTransaction() }
     }
     fun list(room: String, condition: String = "1", order: String = "rowid DESC LIMIT 100"): List<JSONObject> =

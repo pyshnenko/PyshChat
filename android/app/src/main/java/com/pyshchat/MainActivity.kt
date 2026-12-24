@@ -7,6 +7,28 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 class MainActivity : ReactActivity() {
 
+  companion object {
+    val destination = java.util.concurrent.atomic.AtomicReference<Pair<String,String>?>()
+  }
+
+  private fun capture(intent: android.content.Intent?) {
+    if (intent?.action != "com.pyshchat.OPEN_CHAT") return
+    val session = intent.getStringExtra("session") ?: return
+    val peer = intent.getStringExtra("peerId") ?: return
+    destination.set(session to peer)
+    intent.removeExtra("session")
+  }
+
+  override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    capture(intent)
+    super.onCreate(savedInstanceState)
+  }
+
+  override fun onNewIntent(intent: android.content.Intent) {
+    capture(intent)
+    super.onNewIntent(intent)
+  }
+
   /**
    * Returns the name of the main component registered from JavaScript. This is used to schedule
    * rendering of the component.

@@ -99,6 +99,7 @@ export function ChatThread({ group, room, draft, setDraft, run }: Props) {
   return (
     <>
       <ChatFeed
+        covered={!!selected}
         room={room}
         light={c.light}
         run={run}

@@ -1,6 +1,7 @@
 import { rediscover, idleDelay } from './connection';
 import { profileFields } from './profile';
-import { DeviceEventEmitter, NativeModules } from 'react-native';
+import { notificationPreview, shouldAlert } from './notifications';
+import { AppState, DeviceEventEmitter, NativeModules } from 'react-native';
 import { directHost } from './direct';
 import { RoomServer } from './server';
 import { incoming, joinResult, nextBatch, retry } from './client';
@@ -24,10 +25,17 @@ let ownProfile: ReturnType<typeof profileFields> = {};
 const photos = new Map<string, Map<string, string>>();
 const servers = new Map<string, RoomServer>();
 const reads = new Map<string, number>();
+function alertEvent(event: object) {
+  api.command('alert', JSON.stringify(event)).catch(() => {});
+}
 export function markRead(session: string, row: number) {
   if (current && row > (reads.get(session) ?? 0)) {
     reads.set(session, row);
-    api.command('readChanged', JSON.stringify({ session })).catch(() => {});
+    api
+      .command('readChanged', JSON.stringify({ session, position: row }))
+      .catch(() => {
+        if (reads.get(session) === row) reads.delete(session);
+      });
   }
 }
 function control(kind: string, session: string, raw: unknown) {
@@ -51,6 +59,10 @@ function control(kind: string, session: string, raw: unknown) {
       const latest = integer(data.latest);
       const direct = data.direct === true;
       const observed = typeof data.observed === 'string' ? data.observed : '';
+      const joining = !direct && record(data.request).op === 'JOIN';
+      const before = joining
+        ? server.pending.find(g => g.id === data.peer)
+        : undefined;
       const decision = server.handle(
         fingerprint(data.peer),
         data.request,
@@ -61,13 +73,27 @@ function control(kind: string, session: string, raw: unknown) {
         observed,
         direct,
       );
+      if (joining) {
+        const guest = server.pending.find(g => g.id === data.peer);
+        if (guest && guest.attempt !== before?.attempt) {
+          const { id: peer, name, code, attempt } = guest;
+          alertEvent({
+            kind: 'request',
+            session,
+            id: peer,
+            name,
+            code,
+            attempt,
+          });
+        }
+      }
       if (decision.op !== 'SYNC') return decision;
       const owner = {
         id: fingerprint(data.ownerId),
         name: string(data.ownerName, 40),
         ...(direct ? {} : ownProfile),
         received: latest,
-        read: Math.min(latest, reads.get(session) ?? 0),
+        read: Math.min(latest, integer(data.read ?? 0)),
         online: true,
         ...(data.endpoint ? { endpoint: data.endpoint } : {}),
       };
@@ -109,7 +135,7 @@ function control(kind: string, session: string, raw: unknown) {
     case 'batch':
       return nextBatch({
         ...data,
-        read: Math.min(integer(data.after), reads.get(session) ?? 0),
+        read: Math.min(integer(data.after), integer(data.read ?? 0)),
       });
     case 'retry':
       return retry(data.changed === true, integer(data.failures));
@@ -134,6 +160,27 @@ DeviceEventEmitter.addListener('PyshControl', (json: string) => {
   }
 });
 
+DeviceEventEmitter.addListener('PyshAlert', (json: string) => {
+  const event = JSON.parse(json);
+  if (event.kind === 'message') {
+    if (!shouldAlert(event.channel, AppState.currentState === 'active')) return;
+    const m = event.message;
+    event.name = m.name;
+    event.preview = notificationPreview(m);
+    event.photo =
+      photos.get(event.session)?.get(m.sender) ??
+      servers
+        .get(event.session)
+        ?.members()
+        .find(g => g.id === m.sender)?.photo;
+    delete event.message;
+  }
+  alertEvent(event);
+});
+DeviceEventEmitter.addListener('PyshDecision', (json: string) => {
+  call('decide', JSON.parse(json)).catch(() => {});
+});
+
 let current: string | undefined;
 // The foreground service may start React without mounting a screen.
 DeviceEventEmitter.addListener('PyshResume', () => {
@@ -147,12 +194,11 @@ export async function call(
   payload: object = {},
 ): Promise<State> {
   const data = record(payload);
-  const server = current ? servers.get(current) : undefined;
+  const session =
+    action === 'decide' && data.session ? id(data.session) : current;
+  const server = session ? servers.get(session) : undefined;
   const persist = async (s: RoomServer) =>
-    api.command(
-      'access',
-      JSON.stringify({ session: current, access: s.snapshot() }),
-    );
+    api.command('access', JSON.stringify({ session, access: s.snapshot() }));
   if (action === 'removeMember') {
     check(server && data.session === current);
     server.remove(fingerprint(data.id));
@@ -170,6 +216,7 @@ export async function call(
       data.remember === true,
     );
     await persist(server);
+    alertEvent({ kind: 'decided', session, id: peer });
     if (data.accept && data.remember)
       await api.command('remember', JSON.stringify({ id: peer, name }));
     return {};
@@ -201,7 +248,7 @@ export async function call(
           name: host.ownerName,
           ...ownProfile,
           received: host.latest,
-          read: reads.get(current) ?? 0,
+          read: host.read ?? 0,
           online: true,
         },
         ...(local?.members() ?? []),
@@ -214,19 +261,9 @@ export async function call(
         for (const m of group.members)
           if (m.hasPhoto) m.photo = cache?.get(m.id);
       }
-      const groupLast = group.messages?.filter(m => !m.mine).at(-1);
-      group.unread =
-        !!groupLast &&
-        (group.hosting ? groupLast.row : groupLast.seq) >
-          (reads.get(group.session) ?? 0);
       for (const dialog of Object.values(group.dialogs ?? {})) {
         if (dialog.hosting)
           dialog.members = servers.get(dialog.session)?.members() ?? [];
-        const last = dialog.messages?.filter(m => !m.mine).at(-1);
-        dialog.unread =
-          !!last &&
-          (dialog.hosting ? last.row : last.seq) >
-            (reads.get(dialog.session) ?? 0);
       }
     }
     if (result.invite) {

@@ -15,6 +15,7 @@ import { formatSize } from '../address';
 import { Avatar } from './Avatar';
 import { IconButton, MediaViewer, videoControls } from './MediaViewer';
 import { delivery, mediaType, mediaKind } from './chat';
+import { readingChat } from './notifications';
 import { call, markRead } from './runtime';
 import type { Message, Session } from './types';
 
@@ -40,12 +41,13 @@ function Poster({ fileKey, peerId }: { fileKey: string; peerId?: string }) {
 }
 const visibility = { itemVisiblePercentThreshold: 35, minimumViewTime: 350 };
 type Props = {
+  covered: boolean;
   menu: (m: Message) => void;
   light: boolean;
   room: Session;
   run: (action: string, data: object) => void;
 };
-export function ChatFeed({ light, room, run, menu }: Props) {
+export function ChatFeed({ covered, light, room, run, menu }: Props) {
   const theme = light ? day : night;
   const [playing, play] = useState('');
   const [viewer, show] = useState<Message>();
@@ -55,15 +57,16 @@ export function ChatFeed({ light, room, run, menu }: Props) {
   const visible = useRef(0);
   const focused = useRef(true);
   const { session, hosting } = room;
+  const boundary = useRef(room.firstUnread);
   const update = useCallback(() => {
-    if (
+    const active =
+      !covered &&
       !viewer &&
       focused.current &&
-      AppState.currentState === 'active' &&
-      visible.current
-    )
-      markRead(session, visible.current);
-  }, [session, viewer]);
+      AppState.currentState === 'active';
+    readingChat(session, active);
+    if (active && visible.current) markRead(session, visible.current);
+  }, [session, viewer, covered]);
   useEffect(() => {
     update();
     const focus = AppState.addEventListener('focus', () => {
@@ -72,17 +75,22 @@ export function ChatFeed({ light, room, run, menu }: Props) {
     });
     const blur = AppState.addEventListener('blur', () => {
       focused.current = false;
+      readingChat(session, false);
     });
     const change = AppState.addEventListener('change', state => {
       if (state === 'active') update();
-      else play('');
+      else {
+        readingChat(session, false);
+        play('');
+      }
     });
     return () => {
+      readingChat(session, false);
       focus.remove();
       blur.remove();
       change.remove();
     };
-  }, [update]);
+  }, [update, session]);
   const onVisible = useCallback(
     ({ viewableItems }: { viewableItems: ViewToken<Message>[] }) => {
       visible.current = Math.max(
@@ -273,15 +281,33 @@ export function ChatFeed({ light, room, run, menu }: Props) {
               ) : null}
             </Pressable>
           );
-          if (!showAvatar) return bubble;
-          const sender = room.members.find(member => member.id === m.sender);
-          return (
+          const divider =
+            !m.mine && seq === boundary.current ? (
+              <Text style={[s.divider, theme.bubble, theme.author]}>
+                Новые сообщения
+              </Text>
+            ) : null;
+          const sender = showAvatar
+            ? room.members.find(member => member.id === m.sender)
+            : undefined;
+          const content = showAvatar ? (
             <View style={s.incoming}>
               <View style={s.avatar}>
                 <Avatar name={m.name} photo={sender?.photo} size={32} />
               </View>
               {bubble}
             </View>
+          ) : (
+            bubble
+          );
+          // An inverted FlatList reverses the cell's direct children.
+          return divider ? (
+            <View>
+              {divider}
+              {content}
+            </View>
+          ) : (
+            content
           );
         }}
       />
@@ -296,6 +322,13 @@ export function ChatFeed({ light, room, run, menu }: Props) {
   );
 }
 const s = StyleSheet.create({
+  divider: {
+    alignSelf: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 16,
+    marginVertical: 8,
+  },
   list: { flex: 1 },
   more: { textAlign: 'right', letterSpacing: 2 },
   quote: { borderLeftWidth: 3, paddingLeft: 8 },

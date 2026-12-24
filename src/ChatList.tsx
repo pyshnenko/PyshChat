@@ -43,10 +43,11 @@ export function ChatList({
             {room.title}
           </Text>
           <Text numberOfLines={1} style={s.preview}>
+            {room.muted ? 'Без звука · ' : ''}
             {preview(room) || 'Участников: ' + room.members.length}
           </Text>
         </View>
-        {room.unread ? <View style={s.dot} /> : null}
+        {room.unread ? <Text style={s.dot}>{room.unread}</Text> : null}
       </Pressable>
       <Text style={s.label}>ЛИЧНЫЕ ЧАТЫ</Text>
       {!peers.length ? (
@@ -80,13 +81,14 @@ export function ChatList({
                 {m.login ? <Text style={s.preview}> @{m.login}</Text> : null}
               </Text>
               <Text numberOfLines={1} style={s.preview}>
+                {dialog?.muted ? 'Без звука · ' : ''}
                 {preview(dialog) || state}
               </Text>
               {dialog?.route === 'relay' || dialog?.route === 'fileRelay' ? (
                 <Text style={s.notice}>Через сервер</Text>
               ) : null}
             </View>
-            {dialog?.unread ? <View style={s.dot} /> : null}
+            {dialog?.unread ? <Text style={s.dot}>{dialog.unread}</Text> : null}
           </Pressable>
         );
       })}
@@ -123,7 +125,16 @@ const useStyles = themed(c =>
     info: { flex: 1, gap: 4 },
     title: { fontSize: 17, fontWeight: '600', color: c.text },
     preview: { color: c.muted, fontSize: 14, lineHeight: 20 },
-    dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: c.accent },
+    dot: {
+      minWidth: 24,
+      lineHeight: 24,
+      paddingHorizontal: 6,
+      textAlign: 'center',
+      fontWeight: '700',
+      color: c.onPrimary,
+      borderRadius: 12,
+      backgroundColor: c.primary,
+    },
     notice: { color: c.notice, fontSize: 12 },
   }),
 );
