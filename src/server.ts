@@ -199,6 +199,7 @@ export class RoomServer {
             ? undefined
             : message(req.message, peer, g.name);
         check(direct || !m?.version);
+        if (!direct) check(m?.interaction !== 'pin');
         // A room client may only retract its own message. Private chats have two participants.
         if (!direct && m?.change) check(m.target?.startsWith(peer + ':'));
         if (!direct && observed && req.directPort) {

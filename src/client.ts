@@ -39,7 +39,7 @@ export function nextBatch(raw: unknown) {
     m =>
       m.version === undefined &&
       !(
-        m.change === 'edit' &&
+        (m.change === 'edit' || m.interaction) &&
         queue.some(
           file =>
             file.version && file.sender + ':' + file.messageId === m.target,

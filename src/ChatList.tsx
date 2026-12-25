@@ -3,17 +3,12 @@ import { Avatar } from './Avatar';
 import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { Session } from './types';
-import { mediaKind } from './chat';
+import { label } from './chat';
 
 function preview(room?: Session) {
+  if (room?.draft) return 'Черновик: ' + room.draft;
   const last = room?.messages?.at(-1);
-  if (!last) return '';
-  const kind = last.size ? mediaKind(last.text) : undefined;
-  return (
-    (last.mine ? 'Вы: ' : '') +
-    (last.caption ??
-      (kind === 'image' ? 'Фото' : kind === 'video' ? 'Видео' : last.text))
-  );
+  return last ? (last.mine ? 'Вы: ' : '') + label(last) : '';
 }
 export function ChatList({
   room,

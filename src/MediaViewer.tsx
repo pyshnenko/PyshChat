@@ -20,6 +20,10 @@ import type { Message } from './types';
 import { mediaType } from './chat';
 
 const icons = {
+  mic: [
+    'Записать голосовое сообщение',
+    'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM5 10h2v2a5 5 0 0 0 10 0v-2h2v2a7 7 0 0 1-6 6.93V22h-2v-3.07A7 7 0 0 1 5 12Z',
+  ],
   confirm: [
     'Сохранить изменения',
     'M9 16.2 4.8 12 3.4 13.4 9 19 21 7 19.6 5.6Z',

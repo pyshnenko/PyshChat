@@ -41,7 +41,9 @@ export function messageKey(raw: unknown) {
   check(key === fingerprint(owner) + ':' + id(mid));
   return key;
 }
+export const reactions = ['👍', '❤️', '😂', '🔥', '😮', '😢'] as const;
 export type Message = {
+  interaction?: 'reaction' | 'pin';
   sentAt?: number;
   change?: 'edit' | 'delete';
   target?: string;
@@ -68,6 +70,24 @@ export function message(raw: unknown, sender: string, name: string): Message {
     name: string(name, 40),
     text: string(m.text, m.version === undefined ? 3000 : 200),
   };
+  // Older clients see a hidden marker, not a chat message or an unknown edit.
+  if (m.interaction !== undefined) {
+    const target = messageKey(m.target);
+    check(
+      target !== sender + ':' + base.messageId &&
+        m.version === undefined &&
+        m.size === undefined &&
+        m.change === undefined,
+    );
+    const interaction = m.interaction;
+    check(interaction === 'reaction' || interaction === 'pin');
+    check(
+      interaction === 'pin'
+        ? ['on', 'off'].includes(base.text)
+        : ['none', ...reactions].includes(base.text),
+    );
+    return { ...base, interaction, target, deleted: true };
+  }
   if (m.change !== undefined) {
     check(
       m.version === undefined &&

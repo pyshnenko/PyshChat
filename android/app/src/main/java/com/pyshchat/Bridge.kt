@@ -31,6 +31,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
     private val previews=java.util.concurrent.Executors.newSingleThreadExecutor()
     override fun invalidate() {
         if(SessionService.bridge===this)SessionService.bridge=null
+        cancelVoice()
         updateWorker.shutdownNow()
         previews.shutdownNow()
         archiveWorker.shutdown()
@@ -77,7 +78,13 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     val target=request?.first
                     picker=null
                     if(resultCode==Activity.RESULT_OK && target!=null && SessionService.room?.let { runCatching { it.channel(target.peerId) }.getOrNull() }===target)
-                        data?.data?.let { target.send("",it,request.second) }
+                    {
+                        val clips=data?.clipData
+                        val files=if(clips==null) listOfNotNull(data?.data) else
+                            (0 until clips.itemCount).mapNotNull { clips.getItemAt(it).uri }.distinct()
+                        files.forEach { uri -> runCatching { target.send("",uri,request.second) }
+                            .onFailure { notice="Не удалось отправить вложение" } }
+                    }
                     return
                 }
                 if(resultCode!=Activity.RESULT_OK) return
@@ -88,6 +95,49 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 }
             }
         })
+    }
+    private var recording:android.media.MediaRecorder?=null
+    private var voiceFile:java.io.File?=null
+    private var voiceRoom:Room?=null
+
+    @Synchronized private fun cancelVoice() {
+        runCatching { recording?.release() }
+        recording=null
+        voiceFile?.delete()
+        voiceFile=null
+        voiceRoom=null
+    }
+    @Suppress("DEPRECATION")
+    @Synchronized private fun startVoice(chat:Room) {
+        cancelVoice()
+        try {
+            val file=java.io.File.createTempFile("voice-", ".m4a",app.cacheDir)
+            voiceFile=file
+            voiceRoom=chat
+            val recorder=if(android.os.Build.VERSION.SDK_INT>=31)android.media.MediaRecorder(app) else android.media.MediaRecorder()
+            recording=recorder
+            recorder.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioSamplingRate(44100)
+            recorder.setAudioEncodingBitRate(64000)
+            recorder.setOutputFile(file.absolutePath)
+            recorder.setMaxDuration(301000)
+            recorder.prepare()
+            recorder.start()
+        } catch(e:Exception){ cancelVoice(); throw e }
+    }
+    @Synchronized private fun stopVoice() {
+        val recorder=recording ?: return
+        try { recorder.stop() } finally { recorder.release();recording=null }
+    }
+    @Synchronized private fun finishVoice(chat:Room,reply:String) {
+        try {
+            check(voiceRoom===chat)
+            stopVoice()
+            chat.send("Voice-"+System.currentTimeMillis()+".m4a",copy=checkNotNull(voiceFile),voice=true,replyTo=reply)
+            voiceFile=null
+        } finally { cancelVoice() }
     }
     private val requests=java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.CompletableFuture<String>>()
     // Only socket/file workers wait for JS; never block the UI or native module queue.
@@ -303,11 +353,24 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "forget" -> check(trust.edit().remove(p.getString("key")).commit())
                 "dialog" -> room!!.openDialog(p.getString("peerId"))
                 "disconnect" -> room!!.disconnect(p.getString("id"))
+                "copy" -> app.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("Pysh Chat",p.getString("text")))
+                "typing" -> channel().setTyping(p.getBoolean("active"))
+                "draft" -> {
+                    val chat=channel()
+                    check(chat.attempt==p.getString("session"))
+                    result.put("draft",chat.draft(if(p.has("text"))p.getString("text") else null))
+                }
+                "voiceStart" -> startVoice(channel())
+                "voiceStop" -> stopVoice()
+                "voiceCancel" -> cancelVoice()
+                "voiceSend" -> finishVoice(channel(),p.optString("replyTo"))
                 "send" -> channel().send(p.getString("text"),replyTo=p.optString("replyTo"))
                 "change" -> channel().change(p.getString("key"),p.getString("change"),p.optString("text"))
                 "forward" -> room!!.forward(p.optString("peerId"),p.getString("key"),p.getString("destination"))
                 "pick" -> { picker=channel() to p.optString("replyTo"); activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
                     type="*/*"
                 },501) }
                 "download" -> channel().download(p.getString("key"))

@@ -1,5 +1,16 @@
 import type { Member, Message } from './types';
 
+export function isVoice(name: string) {
+  return /^Voice-\d+\.m4a$/.test(name);
+}
+export function label(m: Pick<Message, 'text' | 'caption' | 'size'>) {
+  if (m.caption) return m.caption;
+  if (!m.size) return m.text;
+  if (isVoice(m.text)) return 'Голосовое сообщение';
+  const kind = mediaKind(m.text);
+  return kind === 'video' ? 'Видео' : kind === 'image' ? 'Фото' : m.text;
+}
+
 export function delivery(seq: number, deviceId: string, members: Member[]) {
   if (!seq) return 'В очереди';
   const others = members.filter(m => m.id !== deviceId);

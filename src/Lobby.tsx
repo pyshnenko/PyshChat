@@ -25,6 +25,7 @@ import { themed } from './theme';
 import type { Profile, State, Target } from './types';
 
 const paths = {
+  history: 'M3 5v5h5M3.5 10a9 9 0 1 1 1.5 8M12 7v5l3 2',
   logo: 'M4 16l-1 2v-3Q1 14 1 12V7Q1 4 4 4H12Q15 4 15 7V12Q15 15 12 15H6L4 16M18 9h2q3 0 3 3v6q0 2-2 2v2l-3-2h-7q-2 0-2-2',
   moon: 'M21 15A10 10 0 0 1 9 3a10 10 0 1 0 12 12Z',
   sun: 'M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4',
@@ -165,6 +166,7 @@ function Radar({ size }: { size: number }) {
   );
 }
 export function Lobby({
+  history,
   profile,
   state,
   edit,
@@ -175,6 +177,7 @@ export function Lobby({
   address,
 }: {
   profile: Profile;
+  history?: () => void;
   state: State;
   edit: () => void;
   create: () => void;
@@ -184,7 +187,8 @@ export function Lobby({
   address: string;
 }) {
   const { colors: c, styles: s } = useStyles();
-  const { height } = useWindowDimensions();
+  const { width } = useWindowDimensions();
+  const radar = Math.min(104, Math.max(94, width - 256));
   const scanning = state.info === 'Поиск комнат в локальной сети';
   const chooseTheme = () =>
     Alert.alert(
@@ -205,6 +209,16 @@ export function Lobby({
       <View style={s.top}>
         <Icon name="logo" color={c.primary} size={31} />
         <Text style={s.brand}>Pysh Chat</Text>
+        {history ? (
+          <Pressable
+            style={s.action}
+            accessibilityLabel="История переписки"
+            accessibilityRole="button"
+            onPress={history}
+          >
+            <Icon name="history" color={c.text} size={24} />
+          </Pressable>
+        ) : null}
         <Pressable
           style={s.action}
           accessibilityRole="button"
@@ -215,12 +229,16 @@ export function Lobby({
         </Pressable>
       </View>
       <Pressable
-        style={s.profile}
+        style={[s.profile, !!history && s.tight]}
         accessibilityRole="button"
         accessibilityLabel="Изменить профиль"
         onPress={edit}
       >
-        <Avatar name={profile.name} photo={profile.photo} size={48} />
+        <Avatar
+          name={profile.name}
+          photo={profile.photo}
+          size={history ? 40 : 48}
+        />
         <View style={s.fill}>
           <Text numberOfLines={1} style={s.bold}>
             {profile.name}
@@ -261,64 +279,72 @@ export function Lobby({
           ))
         : null}
       {!state.rooms?.length || !scanning ? (
-        <View style={s.search}>
-          {scanning ? (
-            <Radar size={Math.min(164, Math.max(82, height - 628))} />
-          ) : null}
-          <Text style={s.status}>
-            {scanning
-              ? 'Ищем комнаты в сети...'
-              : state.info || 'Подготовка поиска…'}
-          </Text>
-        </View>
+        <Text style={s.status}>
+          {scanning
+            ? 'Ищем комнаты в сети…'
+            : state.info || 'Подготовка поиска…'}
+        </Text>
       ) : null}
-      <Pressable accessibilityRole="button" style={s.create} onPress={create}>
-        <Icon name="plus" color={c.onPrimary} size={24} />
-        <Text style={s.createText}>Создать комнату</Text>
-      </Pressable>
       <View style={s.card}>
         <Text style={s.bold}>По приглашению</Text>
-        <Pressable
-          style={s.option}
-          accessibilityRole="button"
-          onPress={() => run('camera')}
-        >
-          <View style={s.badge}>
-            <Icon name="qr" color={c.light ? c.primary : c.text} />
+        <View style={s.row}>
+          {scanning && !state.rooms?.length ? <Radar size={radar} /> : null}
+          <View style={s.fill}>
+            <Pressable
+              style={s.option}
+              accessibilityRole="button"
+              accessibilityLabel="Сканировать QR-код"
+              onPress={() => run('camera')}
+            >
+              <Icon name="qr" color={c.primary} size={20} />
+              <Text style={s.title}>
+                {width < 395 ? 'Сканировать QR' : 'Сканировать QR-код'}
+              </Text>
+              {width >= 350 ? (
+                <Icon name="next" color={c.muted} size={15} />
+              ) : null}
+            </Pressable>
+            <Pressable
+              style={[s.option, s.divider]}
+              accessibilityRole="button"
+              accessibilityLabel="Ввести адрес вручную"
+              onPress={manual}
+            >
+              <Icon name="address" color={c.primary} size={20} />
+              <View style={s.fill}>
+                <Text style={s.item}>
+                  {width < 420 ? 'Ввести вручную' : 'Ввести адрес вручную'}
+                </Text>
+                <Text numberOfLines={1} style={s.address}>
+                  {address || '192.168.1.10:48573'}
+                </Text>
+              </View>
+              {width >= 350 ? (
+                <Icon name="next" color={c.muted} size={15} />
+              ) : null}
+            </Pressable>
           </View>
-          <Text style={s.title}>Сканировать QR-код</Text>
-          <Icon name="next" color={c.text} size={19} />
-        </Pressable>
+        </View>
         {state.invite ? (
           <Pressable
-            style={s.option}
+            style={[s.option, s.divider]}
             accessibilityRole="button"
             onPress={() => join(state.invite!)}
           >
             <Text style={s.title}>Войти · {state.invite.host}</Text>
           </Pressable>
         ) : null}
-        <Pressable
-          style={[s.option, s.divider]}
-          accessibilityRole="button"
-          onPress={manual}
-        >
-          <View style={s.badge}>
-            <Icon name="address" color={c.light ? c.primary : c.text} />
-          </View>
-          <View style={s.fill}>
-            <Text style={s.item}>Ввести адрес вручную</Text>
-            <Text numberOfLines={1} style={s.muted}>
-              {address || '192.168.1.10:48573'}
-            </Text>
-          </View>
-          <Icon name="next" color={c.text} size={19} />
-        </Pressable>
       </View>
-      <View style={s.hint}>
+      <Pressable accessibilityRole="button" style={s.create} onPress={create}>
+        <Icon name="plus" color={c.onPrimary} size={24} />
+        <Text style={s.createText}>Создать комнату</Text>
+      </Pressable>
+      <View style={[s.hint, !!history && s.tightHint]}>
         <Icon name="wifi" size={26} color={c.light ? c.primary : c.text} />
         <Text style={[s.fill, s.muted]}>
-          Подключитесь к одной сети Wi-Fi.{'\n'}Интернет не нужен.
+          {history
+            ? 'Одна сеть Wi-Fi · Без интернета'
+            : 'Подключитесь к одной сети Wi-Fi.\nИнтернет не нужен.'}
         </Text>
       </View>
       <View style={s.buttons}>
@@ -335,7 +361,7 @@ export function Lobby({
           style={s.secondary}
           onPress={() => run('hotspot')}
         >
-          <Icon name="hotspot" color={c.text} />
+          {width >= 350 ? <Icon name="hotspot" color={c.text} /> : null}
           <Text style={s.item}>Точка доступа</Text>
         </Pressable>
       </View>
@@ -505,8 +531,8 @@ const useStyles = themed(c =>
     },
     bold: { fontWeight: '700', fontSize: 17, color: c.text },
     muted: { color: c.muted, fontSize: 14, lineHeight: 20 },
-    search: { alignItems: 'center', gap: 4, paddingTop: 5, paddingBottom: 17 },
-    status: { fontSize: 16, color: c.muted, fontWeight: '500' },
+    address: { fontSize: 12, color: c.muted },
+    status: { fontSize: 14, color: c.muted, marginLeft: 6, marginBottom: 6 },
     create: {
       flexDirection: 'row',
       gap: 12,
@@ -520,8 +546,8 @@ const useStyles = themed(c =>
     card: {
       backgroundColor: c.card,
       borderRadius: 16,
-      marginTop: 15,
-      paddingHorizontal: 15,
+      marginBottom: 12,
+      paddingHorizontal: 10,
       paddingTop: 12,
       paddingBottom: 5,
       borderWidth: 1,
@@ -531,20 +557,13 @@ const useStyles = themed(c =>
     },
     option: {
       flexDirection: 'row',
-      gap: 13,
-      minHeight: 58,
+      gap: 7,
+      minHeight: 52,
       alignItems: 'center',
       paddingVertical: 6,
     },
     divider: { borderTopWidth: 1, borderColor: c.divider },
-    badge: {
-      width: 47,
-      height: 39,
-      borderRadius: 11,
-      backgroundColor: c.iconBackground,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
+
     title: { flex: 1, fontSize: 15, color: c.text, fontWeight: '600' },
     item: { fontSize: 15, color: c.text, fontWeight: '600', flexShrink: 1 },
     room: {
@@ -556,12 +575,14 @@ const useStyles = themed(c =>
       gap: 12,
       marginBottom: 12,
     },
+    tight: { marginVertical: 0 },
+    tightHint: { marginVertical: 5, paddingHorizontal: 0, gap: 6 },
     hint: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 15,
       paddingHorizontal: 10,
-      marginVertical: 15,
+      marginVertical: 10,
     },
     buttons: { flexDirection: 'row', gap: 10 },
     secondary: {

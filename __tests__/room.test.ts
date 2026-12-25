@@ -12,6 +12,33 @@ const text = {
 };
 const sync = { ...join, op: 'SYNC', after: 0, message: text };
 const file = { ...text, size: 524288000, version: peer };
+test('reactions are bound to the admitted sender; group pins are owner-only', () => {
+  const server = new RoomServer();
+  const target = 'b'.repeat(64) + ':' + attempt;
+  const event = { ...text, interaction: 'reaction', target, text: '👍' };
+  const send = (message: object) =>
+    server.handle(peer, { ...sync, message }, '123', true);
+  expect(() => send(event)).toThrow();
+  server.handle(peer, join, '123', true);
+  expect(send(event)).toMatchObject({
+    message: { sender: peer, interaction: 'reaction', target, deleted: true },
+  });
+  expect(() => send({ ...event, text: 'invalid' })).toThrow();
+  expect(() => send({ ...event, target: 'bad' })).toThrow();
+  expect(() => send({ ...event, interaction: 'pin', text: 'on' })).toThrow();
+  expect(() => send({ ...event, change: 'delete' })).toThrow();
+});
+test('a reaction waits for its pending attachment without blocking text', () => {
+  const attachment = { ...file, sender: peer };
+  const reaction = { interaction: 'reaction', target: peer + ':' + attempt };
+  const batch = nextBatch({
+    after: 0,
+    attempt,
+    queue: [attachment, reaction, text],
+  });
+  expect(batch.request.message).toBe(text);
+  expect(batch.file).toBe(attachment);
+});
 const get = {
   ...join,
   op: 'GET',

@@ -11,6 +11,7 @@ import {
   AppState,
   BackHandler,
   ToastAndroid,
+  useWindowDimensions,
   Keyboard,
   KeyboardAvoidingView,
   Image,
@@ -91,6 +92,7 @@ function Request({
   );
 }
 function Chat() {
+  const compactLobby = useWindowDimensions().height < 660;
   const [state, set] = useState<State>({});
   const [saved, setSaved] = useState<Profile>();
   const [name, setName] = useState('');
@@ -105,14 +107,9 @@ function Chat() {
   const [title, setTitle] = useState('Рабочая группа');
   const [address, setAddress] = useState('');
   const [archive, setArchive] = useState<
-    false | true | { archive: string; title: string }
+    false | true | { archive: string; title: string; showMedia?: boolean }
   >(false);
   const [selected, select] = useState<string | null>('');
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const draftKey = (state.session?.session ?? '') + ':' + selected;
-  const text = drafts[draftKey] ?? '';
-  const setText = (value: string) =>
-    setDrafts(old => ({ ...old, [draftKey]: value }));
   function navigate(peer: string | null) {
     Keyboard.dismiss();
     toggle(false);
@@ -254,7 +251,6 @@ function Chat() {
       }
       select('');
       toggle(false);
-      setDrafts({});
     }
     hadSession.current = !!state.session?.session;
   }, [state.session?.session]);
@@ -291,7 +287,7 @@ function Chat() {
           ToastAndroid.LONG,
         );
       if (action === 'qr') qr(result.image);
-      if (action === 'send') setText('');
+
       if (action === 'discard') {
         toggle(false);
         select('');
@@ -657,8 +653,14 @@ function Chat() {
                             room={active}
                             group={room}
                             run={channel}
-                            draft={text}
-                            setDraft={setText}
+                            media={() =>
+                              active.archive &&
+                              setArchive({
+                                archive: active.archive,
+                                title: active.title,
+                                showMedia: true,
+                              })
+                            }
                           />
                         </>
                       )}
@@ -813,6 +815,7 @@ function Chat() {
               ) : (
                 <>
                   <Lobby
+                    history={compactLobby ? () => setArchive(true) : undefined}
                     profile={{ name, login, photo }}
                     state={state}
                     edit={() => show('name')}
@@ -822,14 +825,16 @@ function Chat() {
                     join={join}
                     address={address}
                   />
-                  <View style={s.archiveButton}>
-                    <Button
-                      subtle
-                      label="История переписки"
-                      onPress={() => setArchive(true)}
-                    />
-                  </View>
-                  <UpdatePanel />
+                  {!compactLobby ? (
+                    <View style={s.archiveButton}>
+                      <Button
+                        subtle
+                        label="История переписки"
+                        onPress={() => setArchive(true)}
+                      />
+                    </View>
+                  ) : null}
+                  <UpdatePanel compact={compactLobby} />
                   {trusted?.length ? (
                     <View style={s.stack}>{trusted}</View>
                   ) : null}

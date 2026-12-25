@@ -12,9 +12,10 @@ import {
 } from 'react-native';
 import Video, { ViewType } from 'react-native-video';
 import { formatSize } from '../address';
+import { ReplySwipe } from './ChatActions';
 import { Avatar } from './Avatar';
 import { IconButton, MediaViewer, videoControls } from './MediaViewer';
-import { delivery, mediaType, mediaKind } from './chat';
+import { isVoice, delivery, mediaType, mediaKind } from './chat';
 import { clockLabel, dayLabel } from './history';
 import { readingChat } from './notifications';
 import { call, markRead } from './runtime';
@@ -42,6 +43,10 @@ function Poster({ fileKey, peerId }: { fileKey: string; peerId?: string }) {
 }
 const visibility = { itemVisiblePercentThreshold: 35, minimumViewTime: 350 };
 type Props = {
+  reply: (m: Message) => void;
+  picked: string[];
+  toggle: (m: Message) => void;
+  react: (m: Message, emoji: string) => void;
   historical: boolean;
   older?: () => void;
   covered: boolean;
@@ -51,6 +56,10 @@ type Props = {
   run: (action: string, data: object) => void;
 };
 export function ChatFeed({
+  reply,
+  picked,
+  toggle,
+  react,
   historical,
   older,
   covered,
@@ -148,6 +157,10 @@ export function ChatFeed({
               </Text>
             ) : null;
           const kind = mediaType(m);
+          const voice = !!m.size && isVoice(m.text);
+          const choosing = picked.length > 0;
+          const chosen = picked.includes(m.key);
+          const votes = Object.values(m.reactions ?? {});
           const media = m.size ? mediaKind(m.text) : undefined;
           const expand = () => {
             if (playing !== m.key) position.current = 0;
@@ -167,13 +180,14 @@ export function ChatFeed({
               accessible={!m.size}
               accessibilityRole="button"
               accessibilityHint="Открыть меню сообщения"
-              onPress={() => menu(m)}
-              onLongPress={() => menu(m)}
+              onPress={() => (choosing ? toggle(m) : menu(m))}
+              onLongPress={() => toggle(m)}
               style={[
                 s.bubble,
                 theme.bubble,
                 m.mine && s.mine,
                 m.mine && theme.mine,
+                chosen && s.chosen,
               ]}
             >
               {!room.peerId ? (
@@ -197,7 +211,7 @@ export function ChatFeed({
               {kind === 'image' ? (
                 <Pressable
                   accessibilityLabel="Увеличить изображение"
-                  onLongPress={() => menu(m)}
+                  onLongPress={() => toggle(m)}
                   onPress={() => {
                     play('');
                     show({ ...m, peerId: room.peerId });
@@ -232,7 +246,7 @@ export function ChatFeed({
                   ) : (
                     <Pressable
                       accessibilityLabel="Воспроизвести видео"
-                      onLongPress={() => menu(m)}
+                      onLongPress={() => toggle(m)}
                       style={[mediaStyles.media, mediaSize]}
                       onPress={() => {
                         position.current = 0;
@@ -247,16 +261,53 @@ export function ChatFeed({
                   </View>
                 </View>
               ) : null}
-              {!kind ? (
+              {voice && m.ready ? (
+                <Pressable
+                  accessibilityRole="button"
+                  style={s.voice}
+                  onLongPress={() => toggle(m)}
+                  onPress={() => play(playing === m.key ? '' : m.key)}
+                >
+                  <Text style={theme.author}>
+                    {playing === m.key
+                      ? '■ Остановить'
+                      : '▶ Голосовое сообщение'}
+                  </Text>
+                  {playing === m.key ? (
+                    <Video
+                      source={{ uri: m.uri }}
+                      onEnd={() => play('')}
+                      onError={() => {
+                        play('');
+                        run('open', { key: m.key });
+                      }}
+                      style={s.audio}
+                    />
+                  ) : null}
+                </Pressable>
+              ) : null}
+              {!kind && !(voice && m.ready) ? (
                 <Text style={theme.body}>
-                  {media
+                  {voice
+                    ? 'Голосовое сообщение'
+                    : media
                     ? media === 'video'
                       ? 'Видео'
                       : 'Изображение'
-                    : m.text}
+                    : m.size
+                    ? m.text
+                    : m.text.split(/(@[a-zA-Z0-9_]{1,32}\b)/g).map((part, i) =>
+                        i % 2 ? (
+                          <Text key={i} style={theme.author}>
+                            {part}
+                          </Text>
+                        ) : (
+                          part
+                        ),
+                      )}
                 </Text>
               ) : null}
-              {m.size && (!kind || !m.seq) ? (
+              {m.size && (!(kind || (voice && m.ready)) || !m.seq) ? (
                 <>
                   <Text style={theme.muted}>
                     {formatSize(m.size)} ·{' '}
@@ -265,7 +316,7 @@ export function ChatFeed({
                       : Math.floor((100 * m.bytes) / m.size)}
                     %
                   </Text>
-                  {!kind ? (
+                  {!kind && !(voice && m.ready) ? (
                     <Pressable
                       accessibilityRole="button"
                       disabled={!m.ready && m.busy}
@@ -285,7 +336,7 @@ export function ChatFeed({
               {m.edited ? (
                 <Text style={[theme.muted, s.edited]}>изменено</Text>
               ) : null}
-              {kind ? (
+              {kind || (voice && m.ready) ? (
                 <Pressable
                   onPress={() => menu(m)}
                   accessibilityRole="button"
@@ -294,6 +345,24 @@ export function ChatFeed({
                 >
                   <Text style={[theme.author, s.more]}>•••</Text>
                 </Pressable>
+              ) : null}
+              {votes.length ? (
+                <View style={s.votes}>
+                  {[...new Set(votes)].map(emoji => (
+                    <Pressable
+                      key={emoji}
+                      onPress={() => react(m, emoji)}
+                      style={[
+                        s.vote,
+                        m.reactions?.[room.deviceId] === emoji && s.chosen,
+                      ]}
+                    >
+                      <Text style={theme.body}>
+                        {emoji} {votes.filter(x => x === emoji).length}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
               ) : null}
               <View style={s.stamp}>
                 {m.sentAt ? (
@@ -334,14 +403,28 @@ export function ChatFeed({
             bubble
           );
           // An inverted FlatList reverses the cell's direct children.
-          return divider || date ? (
+          return (
             <View>
               {date}
               {divider}
-              {content}
+              <ReplySwipe
+                disabled={choosing || playing === m.key}
+                reply={() => reply(m)}
+              >
+                <View pointerEvents={choosing ? 'none' : 'auto'}>
+                  {content}
+                </View>
+                {choosing ? (
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: chosen }}
+                    accessibilityLabel={m.text}
+                    style={StyleSheet.absoluteFill}
+                    onPress={() => toggle(m)}
+                  />
+                ) : null}
+              </ReplySwipe>
             </View>
-          ) : (
-            content
           );
         }}
       />
@@ -356,6 +439,16 @@ export function ChatFeed({
   );
 }
 const s = StyleSheet.create({
+  voice: { paddingVertical: 8 },
+  audio: { width: 1, height: 1 },
+  chosen: { borderWidth: 2, borderColor: '#00AE91' },
+  votes: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
+  vote: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 16,
+    backgroundColor: '#00AA881C',
+  },
   divider: {
     alignSelf: 'center',
     paddingHorizontal: 12,

@@ -6,12 +6,13 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 5) {
+class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
         createSessionTable(db)
         createReads(db)
         db.createArchive()
+        createExtras(db)
     }
     private fun createReads(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE reads(room TEXT PRIMARY KEY, position INTEGER NOT NULL, baseline INTEGER NOT NULL)")
@@ -54,6 +55,26 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 5) 
             db.execSQL("ALTER TABLE chat ADD COLUMN target TEXT")
         }
         if(old<5)db.createArchive()
+        if(old<6)createExtras(db)
+    }
+    private fun createExtras(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE extras(room TEXT PRIMARY KEY, draft TEXT, pinned TEXT)")
+    }
+    fun draft(room:String)=readableDatabase.rawQuery("SELECT draft FROM extras WHERE room=?",arrayOf(room)).use {
+        if(it.moveToFirst())it.getString(0) else null
+    }
+    fun draft(room:String,value:String) {
+        require(value.length<=3000)
+        writableDatabase.execSQL("INSERT OR IGNORE INTO extras(room) VALUES(?)",arrayOf(room))
+        writableDatabase.execSQL("UPDATE extras SET draft=? WHERE room=?",arrayOf(value,room))
+    }
+    fun pinned(room:String):JSONObject? = readableDatabase.rawQuery(
+        "SELECT c.rowid,c.k,c.data FROM extras e JOIN chat c ON c.room=e.room AND c.k=e.pinned WHERE e.room=? AND c.hidden=0",arrayOf(room)
+    ).use {
+        if(!it.moveToFirst())return null
+        val m=JSONObject(it.getString(2))
+        JSONObject().put("row",it.getLong(0)).put("key",it.getString(1))
+            .put("text",m.optString("caption",m.getString("text")).take(160))
     }
 
     fun title(room:String,title:String) {
@@ -75,6 +96,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 5) 
                 }
             }
             db.delete("archive","room=?",arrayOf(room))
+            db.delete("extras","room=?",arrayOf(room))
             db.delete("titles","room=?",arrayOf(room))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -99,7 +121,7 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 5) 
         db.beginTransaction()
         try {
             val key=m.key()
-            val target=if(m.has("change"))m.getString("target") else null
+            val target=if(m.has("change") || m.has("interaction"))m.getString("target") else null
             val hidden=if(target!=null || m.optBoolean("deleted"))1 else 0
             val inserted=db.compileStatement("INSERT OR IGNORE INTO chat(room,k,data,seq,hidden,target) VALUES(?,?,?,?,?,?)").use {
                 it.bindString(1,room)
@@ -110,19 +132,37 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 5) 
                 if(target==null)it.bindNull(6) else it.bindString(6,target)
                 it.executeInsert()
             }
+            // Pins are ordered by the hosting peer, including simultaneous direct-chat pins.
+            val pin=m.optString("interaction")=="pin"
+            val newPin=pin && seq>0 && (inserted!=-1L || db.rawQuery(
+                "SELECT 1 FROM chat WHERE room=? AND k=? AND seq=0",arrayOf(room,key)
+            ).use { it.moveToFirst() })
+            if(newPin) {
+                require(direct || m.getString("sender")==owner)
+                db.execSQL("INSERT OR IGNORE INTO extras(room) VALUES(?)",arrayOf(room))
+                if(m.getString("text")=="on")
+                    db.execSQL("UPDATE extras SET pinned=? WHERE room=?",arrayOf(target!!,room))
+                else db.execSQL("UPDATE extras SET pinned=NULL WHERE room=? AND pinned=?",arrayOf(room,target!!))
+            }
             if(inserted!=-1L && hidden==0)db.indexMessage(room,m)
             var removed:JSONObject?=null
             if(inserted==-1L && seq>0){
                 db.execSQL("UPDATE chat SET seq=? WHERE room=? AND k=? AND seq=0",arrayOf<Any>(seq,room,key))
-            } else if(inserted!=-1L && target!=null){
+            } else if(inserted!=-1L && target!=null && m.optString("interaction")!="pin"){
                 val sender=m.getString("sender")
-                val deleting=m.getString("change")=="delete"
-                require(target.startsWith(sender+":") || (deleting && (direct || sender==owner)))
+                val reaction=m.optString("interaction")=="reaction"
+                val deleting=m.optString("change")=="delete"
+                require(reaction || target.startsWith(sender+":") || (deleting && (direct || sender==owner)))
                 val original=db.rawQuery("SELECT data FROM chat WHERE room=? AND k=? AND target IS NULL",arrayOf(room,target)).use {
                     if(it.moveToFirst()) JSONObject(it.getString(0)) else null
                 }
                 if(original!=null && !original.optBoolean("deleted")){
-                    if(deleting){
+                    if(reaction){
+                        val values=original.optJSONObject("reactions") ?: JSONObject()
+                        if(m.getString("text")=="none")values.remove(sender) else values.put(sender,m.getString("text"))
+                        original.put("reactions",values)
+                        db.execSQL("UPDATE chat SET data=? WHERE room=? AND k=?",arrayOf(original.toString(),room,target))
+                    }else if(deleting){
                         removed=original
                         db.delete("archive","room=? AND k=?",arrayOf(room,target))
                         db.execSQL("UPDATE chat SET hidden=1,data=? WHERE room=? AND k=?",arrayOf(erased(original).toString(),room,target))

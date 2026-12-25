@@ -33,7 +33,7 @@ function checkServers() {
   return checking;
 }
 
-export function UpdatePanel() {
+export function UpdatePanel({ compact = false }: { compact?: boolean }) {
   const { styles: s } = useStyles();
   const [version, setVersion] = useState('');
   const [status, setStatus] = useState('');
@@ -149,7 +149,7 @@ export function UpdatePanel() {
     };
   }, [ready, check]);
   return (
-    <View style={s.panel}>
+    <View style={[s.panel, compact && s.compact]}>
       <Pressable
         accessibilityRole="button"
         disabled={busy}
@@ -171,6 +171,7 @@ export function UpdatePanel() {
 }
 const useStyles = themed(c =>
   StyleSheet.create({
+    compact: { marginTop: 0 },
     panel: { marginTop: 12, gap: 4 },
     row: {
       minHeight: 44,

@@ -279,6 +279,20 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
     private fun ask(kind:String, data:JSONObject) = policy(JSONObject().put("kind",kind)
         .put("session",attempt).put("data",data))
+    private val typing=ConcurrentHashMap<String,Long>()
+    private fun typingIds():List<String> {
+        val time=now()
+        typing.entries.forEach { if(it.value<=time) typing.remove(it.key,it.value) }
+        return typing.keys.toList()
+    }
+    fun setTyping(active:Boolean) {
+        if(active)typing[identity.id]=now()+4500 else typing.remove(identity.id)
+        if(hosting)notifyPeers() else wake()
+    }
+    fun draft(value:String?=null):String? {
+        if(value!=null)db.draft(local,value)
+        return db.draft(local)
+    }
     private fun normalize(m: JSONObject) = ask("local",JSONObject().put("message",m)
         .put("sender",identity.id).put("name",name))
     @Volatile private var directory = JSONArray()
@@ -402,9 +416,18 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     lastContact=now()
                     if(!direct) { directory=req.getJSONObject("room").getJSONArray("members"); lastRoster=now(); restoreDialogs() } else { resumeFiles() }
                     req.optJSONObject("message")?.let { save(it,1) }
+                    val pulse=raw.optLong("typing")
+                    val old=typing[peer]
+                    if(pulse>0) {
+                        if(old==null || old-now()<3000) {
+                            typing[peer]=now()+4500
+                            notifyPeers(link)
+                        }
+                    } else if(typing.remove(peer)!=null)notifyPeers(link)
                     val after=req.getLong("after")
                     val next=db.list(local,"rowid > $after","rowid LIMIT 1").firstOrNull()
-                    link.send(JSONObject().put("message",next).put("room",req.getJSONObject("room")).put("offers",relay?.take(peer)))
+                    next?.remove("reactions")
+                    link.send(JSONObject().put("typing",JSONArray(typingIds().filter { it!=peer })).put("message",next).put("room",req.getJSONObject("room")).put("offers",relay?.take(peer)))
                 }
                 Op.GET -> {
                     val m=db.find(local,req.getString("key"))
@@ -528,12 +551,18 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 .put("queue",JSONArray(db.list(local,"seq=0","rowid LIMIT 100"))))
             batch.optJSONObject("file")?.let { transfer(it,true) }
             val start=now()
-            link.send(batch.getJSONObject("request").put("events",events))
+            link.send(batch.getJSONObject("request").put("events",events).put("typing",if((typing[identity.id]?:0L)>now())1 else 0))
             val reply=if(responses==null)link.read() else responses.poll(15,TimeUnit.SECONDS) ?: throw java.net.SocketTimeoutException()
             if(ownerEnded){finishRemote();return}
             if(!reply.has("v"))throw EOFException()
             latency=now()-start
             val result=ask("incoming",reply)
+            val writers=reply.optJSONArray("typing")
+            if(writers!=null && writers.length()<=49){
+                val current=(0 until writers.length()).map { writers.optString(it) }.filter { it!=identity.id && it.length==64 }.toSet()
+                typing.keys.filter { it!=identity.id && it !in current }.forEach { typing.remove(it) }
+                current.forEach { typing[it]=now()+4500 }
+            }
             if(result.optBoolean("stop")) {
                 terminate("rejected",result.getString("status"))
                 return
@@ -651,6 +680,11 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         check(admitted && !stopped)
         val original=checkNotNull(db.visible(local,key))
         if(action=="hide"){db.hide(local,key);alert("changed",JSONObject().put("key",key));return}
+        if(action=="reaction" || action=="pin"){
+            require(action=="reaction" || direct || hosting)
+            send(text,change=action,target=key)
+            return
+        }
         require(action=="delete" || action=="edit")
         require(original.getString("sender")==identity.id || (action=="delete" && (direct || hosting)))
         send(if(action=="delete") "Сообщение удалено" else text,change=action,target=key)
@@ -671,11 +705,11 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
 
     fun send(text: String, uri: Uri? = null, replyTo:String="", change:String="",target:String="",
-             forwarded:JSONObject?=null,copy:File?=null,onQueued:(()->Unit)?=null) {
+             forwarded:JSONObject?=null,copy:File?=null,voice:Boolean=false,onQueued:(()->Unit)?=null) {
         check(admitted && !stopped)
         val m=JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",text).put("sentAt",System.currentTimeMillis())
         if(replyTo.isNotEmpty()) m.put("replyTo",replyTo)
-        if(change.isNotEmpty()) m.put("change",change).put("target",target)
+        if(change.isNotEmpty()) m.put(if(change=="reaction" || change=="pin") "interaction" else "change",change).put("target",target)
         if(forwarded!=null){
             m.put("forwardedFrom",forwarded.optString("forwardedFrom",forwarded.getString("name")))
             if(forwarded.has("caption"))m.put("caption",forwarded.getString("caption"))
@@ -710,7 +744,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 save(normalize(m),if(hosting) 1 else 0)
                 onQueued?.invoke()
                 wake()
-            } catch (_: Exception) { error="Не удалось отправить. Допустимый размер: от 1 байта до 2 ГиБ." }
+            } catch (_: Exception) { error="Не удалось отправить. Допустимый размер: от 1 байта до 2 ГиБ." } finally { if(voice)copy?.delete() }
         }
     }
     fun snapshot(selected:String=""): JSONObject {
@@ -730,6 +764,11 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             val summaries=JSONObject()
             dialogs.forEach { (id,child) -> summaries.put(id,child.snapshot(selected)) }
             result.put("dialogs",summaries).put("stats",statistics())
+        }
+        if(selected=="list")result.put("draft",db.draft(local)?.take(100))
+        if(selected==peerId) {
+            result.put("typing",JSONArray(typingIds().filter { it!=identity.id }))
+            result.put("pinned",db.pinned(local))
         }
         val limit=if(selected==peerId)100 else 1
         return timeline(result,limit)

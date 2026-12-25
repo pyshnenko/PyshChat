@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { formatSize } from '../address';
-import { mediaKind } from './chat';
+import { isVoice, mediaKind } from './chat';
 import { clockLabel, dayLabel, storageTotals, webLinks } from './history';
 import { MediaViewer } from './MediaViewer';
 import { call } from './runtime';
@@ -29,7 +29,7 @@ const filters = {
   links: 'Ссылки',
 };
 type Filter = keyof typeof filters;
-type Target = { archive: string; title: string };
+type Target = { archive: string; title: string; showMedia?: boolean };
 const warning =
   'Облачной копии нет. Возможно, скачать файлы повторно не получится. Копии в «Загрузках» останутся.';
 const failure = () =>
@@ -175,6 +175,7 @@ export function Archive({
           <Timeline
             key={chat.archive + generation}
             archive={chat.archive}
+            media={chat.showMedia}
             remove={
               canClean && !busy ? key => clean(chat.archive, key) : undefined
             }
@@ -316,15 +317,17 @@ export function Archive({
 }
 
 function Timeline({
+  media,
   archive,
   remove,
 }: {
   archive: string;
+  media?: boolean;
   remove?: (key: string) => void;
 }) {
   const { styles: s, colors: c } = useStyles();
   const [query, search] = useState('');
-  const [kind, filter] = useState<Filter>('all');
+  const [kind, filter] = useState<Filter>(media ? 'media' : 'all');
   const [viewer, show] = useState<Message>();
   const [rows, setRows] = useState<Message[]>([]);
   const [more, setMore] = useState(false);
@@ -470,6 +473,8 @@ function Timeline({
                         ? 'Фото'
                         : type === 'video'
                         ? '▶ Видео'
+                        : isVoice(m.text)
+                        ? 'Голосовое сообщение'
                         : m.text}
                     </Text>
                     <Text style={s.muted}>

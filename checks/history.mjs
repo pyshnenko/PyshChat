@@ -50,6 +50,24 @@ for (const upgrade of [false, true]) {
       )
       .get();
   add.run('room', 'B:1', 'hello', 0, 0, null);
+  db.exec(sql('CREATE TABLE extras'));
+  const initExtras = db.prepare(sql('INSERT OR IGNORE INTO extras'));
+  for (const room of ['room', 'dm']) {
+    initExtras.run(room);
+    db.prepare(sql('UPDATE extras SET draft=')).run(room + '-draft', room);
+  }
+  db.prepare(sql('UPDATE extras SET pinned=?')).run('B:1', 'room');
+  const pin = db.prepare(
+    source
+      .match(/"SELECT c.rowid,c.k,c.data FROM extras[^"]+"/)[0]
+      .slice(1, -1),
+  );
+  assert.equal(pin.get('room').k, 'B:1');
+  assert.equal(pin.get('dm'), undefined);
+  assert.equal(
+    db.prepare('SELECT draft FROM extras WHERE room=?').get('room').draft,
+    'room-draft',
+  );
   const row = read().rowid;
   add.run('room', 'B:1', 'duplicate', 0, 0, null);
   assert.equal(read().data, 'hello');
@@ -66,6 +84,7 @@ for (const upgrade of [false, true]) {
   );
   add.run('room', 'B:1', 'duplicate', 0, 0, null);
   assert.equal(read().hidden, 1);
+  assert.equal(pin.get('room'), undefined);
   assert.equal(read().data, 'removed');
   assert.equal(
     db

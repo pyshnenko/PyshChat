@@ -1,7 +1,11 @@
+import { label as messageLabel } from './chat';
+import { VoiceButton } from './ChatActions';
+import { reactions } from './protocol';
 import { call } from './runtime';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AppState,
+  BackHandler,
   Alert,
   Keyboard,
   Modal,
@@ -23,12 +27,11 @@ import type { Message, Session } from './types';
 type Props = {
   group: Session;
   room: Session;
-  draft: string;
-  setDraft: (text: string) => void;
+  media: () => void;
   run: (action: string, data?: object) => Promise<boolean>;
 };
 
-export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
+export function ChatThread({ group, room: live, media, run }: Props) {
   const [pages, setPages] = useState<number[]>([]);
   const before = pages.at(-1);
   const [page, setPage] = useState<{
@@ -37,6 +40,73 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
     more?: boolean;
   }>();
   const { session, peerId } = live;
+  const [keyboard, setKeyboard] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () =>
+      setKeyboard(true),
+    );
+    const hide = Keyboard.addListener('keyboardDidHide', () =>
+      setKeyboard(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  const [draft, setDraft] = useState('');
+  const changed = useRef(false);
+  const pendingDraft = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const latestDraft = useRef('');
+  const sending = useRef(false);
+  const lastPulse = useRef(0);
+  const [picked, pick] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    call('draft', { session, peerId })
+      .then(data => {
+        if (active && !changed.current) {
+          latestDraft.current = data.draft ?? '';
+          setDraft(latestDraft.current);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (pendingDraft.current) {
+        clearTimeout(pendingDraft.current);
+        call('draft', { session, peerId, text: latestDraft.current }).catch(
+          () => {},
+        );
+      }
+      call('typing', { peerId, active: false }).catch(() => {});
+    };
+  }, [session, peerId]);
+  useEffect(() => {
+    if (!picked.length) return;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => {
+      pick([]);
+      return true;
+    });
+    return () => back.remove();
+  }, [picked.length]);
+  function write(text: string) {
+    changed.current = true;
+    setDraft(text);
+    latestDraft.current = text;
+    clearTimeout(pendingDraft.current);
+    const save = () => {
+      pendingDraft.current = undefined;
+      call('draft', { session, peerId, text }).catch(() => {});
+    };
+    if (text) pendingDraft.current = setTimeout(save, 200);
+    else save();
+    if (!text || Date.now() - lastPulse.current > 2000) {
+      lastPulse.current = text ? Date.now() : 0;
+      call('typing', { peerId, active: !!text }).catch(() => {});
+    }
+  }
   useEffect(() => {
     if (!before) return;
     let active = true;
@@ -67,7 +137,45 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
   const [context, setContext] = useState<{ key: string; edit: boolean }>();
   const [revision, revise] = useState('');
   const input = useRef<TextInput>(null);
+  const batch = room.messages?.filter(m => picked.includes(m.key)) ?? [];
   const selected = room.messages?.find(m => m.key === key);
+  const writers =
+    live.typing
+      ?.map(id => group.members.find(m => m.id === id)?.name)
+      .filter(Boolean) ?? [];
+  const match = !peerId && draft.match(/(?:^|\s)@([a-zA-Z0-9_]*)$/);
+  const mentions = match
+    ? group.members.filter(
+        m =>
+          m.id !== group.deviceId &&
+          m.login?.toLowerCase().startsWith(match[1].toLowerCase()),
+      )
+    : [];
+  const toggle = (m: Message) => {
+    Keyboard.dismiss();
+    pick(keys =>
+      keys.includes(m.key) ? keys.filter(x => x !== m.key) : [...keys, m.key],
+    );
+  };
+  function react(m: Message, emoji: string) {
+    close();
+    run('change', {
+      change: 'reaction',
+      key: m.key,
+      text: m.reactions?.[room.deviceId] === emoji ? 'none' : emoji,
+    });
+  }
+  async function copy(messages: Message[]) {
+    close();
+    if (
+      await run('copy', {
+        text: messages.map(m => m.caption ?? m.text).join('\n'),
+      })
+    ) {
+      pick([]);
+      ToastAndroid.show('Скопировано', ToastAndroid.SHORT);
+    }
+  }
   const reference = room.messages?.find(m => m.key === context?.key);
   const editing = !!reference && context?.edit;
   const peers = group.members.filter(
@@ -86,9 +194,19 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
   }
   function remove(m: Message) {
     close();
-    const all = m.mine || group.hosting || !!room.peerId;
+    const items = batch.length ? batch : [m];
+    const all = items.every(
+      item => item.mine || group.hosting || !!room.peerId,
+    );
+    async function erase(change: string) {
+      for (const item of items)
+        if (!(await run('change', { key: item.key, change }))) return;
+      pick([]);
+    }
     Alert.alert(
-      'Удалить сообщение?',
+      items.length > 1
+        ? 'Удалить сообщения: ' + items.length + '?'
+        : 'Удалить сообщение?',
       all
         ? 'Удаление для всех синхронизируется при подключении участников.'
         : 'Сообщение исчезнет только у вас.',
@@ -96,14 +214,14 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
         { text: 'Отмена', style: 'cancel' },
         {
           text: 'Удалить у меня',
-          onPress: () => run('change', { key: m.key, change: 'hide' }),
+          onPress: () => erase('hide'),
         },
         ...(all
           ? [
               {
                 text: room.peerId ? 'Удалить у обоих' : 'Удалить у всех',
                 style: 'destructive' as const,
-                onPress: () => run('change', { key: m.key, change: 'delete' }),
+                onPress: () => erase('delete'),
               },
             ]
           : []),
@@ -112,19 +230,25 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
   }
   async function send() {
     const text = (editing ? revision : draft).trim();
-    if (!text) return;
+    if (!text || sending.current) return;
+    sending.current = true;
     const ok = editing
       ? await run('change', { key: reference.key, change: 'edit', text })
       : await run('send', { text, replyTo: reference?.key });
+    sending.current = false;
     if (ok) {
+      if (!editing && latestDraft.current === draft) write('');
       setContext(undefined);
       setPages([]);
     }
   }
   async function relay(m: Message, destination: string) {
     close();
-    if (await run('forward', { key: m.key, destination }))
-      ToastAndroid.show('Добавлено в очередь отправки', ToastAndroid.SHORT);
+    for (const item of batch.length ? batch : [m]) {
+      if (!(await run('forward', { key: item.key, destination }))) return;
+    }
+    pick([]);
+    ToastAndroid.show('Добавлено в очередь отправки', ToastAndroid.SHORT);
   }
   function option(label: string, press: () => void, danger = false) {
     return (
@@ -135,6 +259,59 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
   }
   return (
     <>
+      {batch.length ? (
+        <View style={s.context}>
+          <Pressable onPress={() => pick([])}>
+            <Text style={s.accent}>× {batch.length}</Text>
+          </Pressable>
+          <Pressable onPress={() => copy(batch)}>
+            <Text style={s.accent}>Копировать</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              if (batch.some(m => m.size && !m.ready))
+                return Alert.alert('Сначала скачайте вложения');
+              select(batch[0].key);
+              forward(true);
+            }}
+          >
+            <Text style={s.accent}>Переслать</Text>
+          </Pressable>
+          <Pressable onPress={() => remove(batch[0])}>
+            <Text style={s.danger}>Удалить</Text>
+          </Pressable>
+        </View>
+      ) : live.pinned && !keyboard ? (
+        <View style={s.context}>
+          <Pressable
+            style={s.fill}
+            onPress={() => {
+              pick([]);
+              setPages([live.pinned!.row + 1]);
+            }}
+          >
+            <Text style={s.accent}>Закреплённое сообщение</Text>
+            <Text style={s.muted} numberOfLines={1}>
+              {live.pinned.text}
+            </Text>
+          </Pressable>
+          {group.hosting || peerId ? (
+            <Pressable
+              style={s.cancel}
+              accessibilityLabel="Открепить"
+              onPress={() =>
+                run('change', {
+                  change: 'pin',
+                  key: live.pinned?.key,
+                  text: 'off',
+                })
+              }
+            >
+              <Text style={s.actionText}>×</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {before ? (
         <View style={s.context}>
           <Pressable
@@ -161,6 +338,10 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
               : undefined
           }
           historical={!!before}
+          picked={picked}
+          toggle={toggle}
+          reply={m => compose(m, false)}
+          react={react}
           covered={!!selected}
           room={room}
           light={c.light}
@@ -172,6 +353,39 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
           }}
         />
       )}
+      {writers.length ? (
+        <Text style={s.accent}>
+          {peerId
+            ? 'Печатает…'
+            : writers.slice(0, 2).join(', ') +
+              (writers.length === 1 ? ' печатает…' : ' печатают…')}
+        </Text>
+      ) : null}
+      {!editing && mentions.length && match ? (
+        <ScrollView
+          horizontal
+          keyboardShouldPersistTaps="handled"
+          style={s.suggestions}
+        >
+          {mentions.map(m => (
+            <Pressable
+              key={m.id}
+              style={s.chip}
+              onPress={() =>
+                write(
+                  draft.slice(0, draft.length - match[1].length) +
+                    m.login +
+                    ' ',
+                )
+              }
+            >
+              <Text style={s.accent}>
+                {m.name} · @{m.login}
+              </Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
       {reference ? (
         <View style={s.context}>
           <View style={s.fill}>
@@ -179,7 +393,7 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
               {editing ? 'Редактирование' : 'Ответ: ' + reference.name}
             </Text>
             <Text numberOfLines={1} style={s.muted}>
-              {reference.caption ?? reference.text}
+              {messageLabel(reference)}
             </Text>
           </View>
           <Pressable
@@ -212,9 +426,20 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
           placeholderTextColor={c.placeholder}
           placeholder={editing && reference.size ? 'Подпись' : 'Сообщение'}
           value={editing ? revision : draft}
-          onChangeText={editing ? revise : setDraft}
+          onChangeText={editing ? revise : write}
         />
-        <IconButton icon={editing ? 'confirm' : 'send'} onPress={send} />
+        {!editing && !draft.trim() ? (
+          <VoiceButton
+            peerId={peerId}
+            replyTo={reference?.key}
+            done={() => {
+              setContext(undefined);
+              setPages([]);
+            }}
+          />
+        ) : (
+          <IconButton icon={editing ? 'confirm' : 'send'} onPress={send} />
+        )}
       </View>
       {selected ? (
         <Modal transparent animationType="fade" onRequestClose={close}>
@@ -234,7 +459,7 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
                     : selected.name}
                 </Text>
                 <Text selectable style={s.muted} numberOfLines={2}>
-                  {selected.caption ?? selected.text}
+                  {messageLabel(selected)}
                 </Text>
               </View>
               <ScrollView>
@@ -265,6 +490,21 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
                   </>
                 ) : (
                   <>
+                    <View style={s.emojiRow}>
+                      {reactions.map(emoji => (
+                        <Pressable
+                          key={emoji}
+                          style={[
+                            s.emoji,
+                            selected.reactions?.[room.deviceId] === emoji &&
+                              s.chip,
+                          ]}
+                          onPress={() => react(selected, emoji)}
+                        >
+                          <Text style={s.symbol}>{emoji}</Text>
+                        </Pressable>
+                      ))}
+                    </View>
                     {option('Ответить', () => compose(selected, false))}
                     {option('Переслать', () => {
                       if (selected.size && !selected.ready) {
@@ -284,6 +524,33 @@ export function ChatThread({ group, room: live, draft, setDraft, run }: Props) {
                         return;
                       }
                       forward(true);
+                    })}
+                    {option('Копировать', () => copy([selected]))}
+                    {option('Выбрать', () => {
+                      close();
+                      toggle(selected);
+                    })}
+                    {group.hosting || peerId
+                      ? option(
+                          live.pinned?.key === selected.key
+                            ? 'Открепить'
+                            : 'Закрепить',
+                          () => {
+                            close();
+                            run('change', {
+                              change: 'pin',
+                              key: selected.key,
+                              text:
+                                live.pinned?.key === selected.key
+                                  ? 'off'
+                                  : 'on',
+                            });
+                          },
+                        )
+                      : null}
+                    {option('Фото и видео чата', () => {
+                      close();
+                      media();
                     })}
                     {selected.mine
                       ? option('Редактировать', () => compose(selected, true))
@@ -329,7 +596,25 @@ const useStyles = themed(c =>
     },
     action: { minHeight: 50, justifyContent: 'center' },
     actionText: { fontSize: 17, color: c.text },
+    suggestions: { maxHeight: 46 },
+    chip: {
+      padding: 8,
+      backgroundColor: c.surface,
+      borderRadius: 14,
+      marginRight: 4,
+    },
+    emojiRow: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      paddingTop: 8,
+    },
+    emoji: { flex: 1, alignItems: 'center', paddingVertical: 8 },
+    symbol: { fontSize: 24 },
     context: {
+      flexWrap: 'wrap',
+      justifyContent: 'space-between',
+      paddingRight: 6,
+      gap: 6,
       flexDirection: 'row',
       alignItems: 'center',
       paddingLeft: 12,

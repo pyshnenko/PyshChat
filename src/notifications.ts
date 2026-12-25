@@ -1,9 +1,10 @@
-import { mediaKind } from './chat';
+import { isVoice, mediaKind } from './chat';
 import type { Message } from './protocol';
 
 export function notificationPreview(m: Message) {
   if (!m.version) return m.text;
   if (m.caption) return m.caption;
+  if (isVoice(m.text)) return 'Голосовое сообщение';
   const kind = mediaKind(m.text);
   return kind === 'image'
     ? 'Фото'

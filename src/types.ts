@@ -22,6 +22,7 @@ export type Member = Partial<Profile> & {
   online: boolean;
 };
 export type Message = {
+  reactions?: Record<string, string>;
   sentAt?: number;
   archive?: string;
   replyTo?: string;
@@ -54,6 +55,9 @@ export type Stats = {
   receivedBytes: number;
 };
 export type Session = {
+  draft?: string;
+  typing?: string[];
+  pinned?: { key: string; text: string; row: number };
   more?: boolean;
   archive?: string;
   phase?: import('./connection').ConnectionState;
@@ -101,6 +105,7 @@ export type StorageInfo = {
   recoverable: boolean;
 };
 export type State = {
+  draft?: string;
   storage?: StorageInfo;
   messages?: Message[];
   more?: boolean;
