@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, X509Certificate } from 'node:crypto';
-import { connect, TLSSocket } from 'node:tls';
+import { createHash, randomBytes, X509Certificate } from 'node:crypto';
+import { connect, createSecureContext, TLSSocket } from 'node:tls';
 import { once } from 'node:events';
 import { check, record, id, integer } from '../src/protocol';
 
@@ -9,17 +9,27 @@ const script = `
 $ErrorActionPreference='Stop'
 $key=[Security.Cryptography.ECDsaCng]::new(256)
 $cert=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=PyshWeb',$key,[Security.Cryptography.HashAlgorithmName]::SHA256).CreateSelfSigned([DateTimeOffset]::Now.AddMinutes(-5),[DateTimeOffset]::Now.AddDays(1))
-[Convert]::ToBase64String($cert.Export('Pfx','pysh'))
+[Convert]::ToBase64String($cert.Export('Pfx',[Console]::In.ReadLine()))
 `;
-const pfx = Buffer.from(
-  execFileSync(
-    process.env.SystemRoot +
-      '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8' },
-  ),
-  'base64',
-);
+function createIdentity() {
+  // Use stdin so the one-time password never appears in process arguments.
+  const passphrase = randomBytes(32).toString('hex');
+  const pfx = Buffer.from(
+    execFileSync(
+      process.env.SystemRoot +
+        '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { encoding: 'utf8', input: passphrase + '\n' },
+    ),
+    'base64',
+  );
+  try {
+    return createSecureContext({ pfx, passphrase, minVersion: 'TLSv1.2' });
+  } finally {
+    pfx.fill(0);
+  }
+}
+const secureContext = createIdentity();
 export const hash = (value: Buffer | string) =>
   createHash('sha256').update(value).digest('hex');
 function fingerprint(cert: X509Certificate) {
@@ -42,10 +52,8 @@ export class Link {
     // Android Keystore uses self-signed certs. Verify SPKI and room before JOIN.
     this.socket = connect({
       ...address,
-      pfx,
-      passphrase: 'pysh',
+      secureContext,
       rejectUnauthorized: false,
-      minVersion: 'TLSv1.2',
     });
     this.socket.on('error', () => this.close());
     this.socket.setTimeout(12000, () => this.close());
