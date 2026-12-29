@@ -46,6 +46,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         directory=JSONArray((0 until directory.length()).mapNotNull { directory.optJSONObject(it) }.filterNot { it.getString("id")==peer })
         toRestore.remove(peer)
         journal.peer(peer,false)
+        browser?.revoke(peer)
         relay?.revoke(peer)
         notifyPeers()
         dialogs.remove(peer)?.let { it.alert("cancel"); it.close() }
@@ -359,7 +360,103 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             }
         }
     }
-    private fun authorize(peer:String, req:JSONObject, link:Link):JSONObject {
+    @Volatile private var browser:BrowserHost?=null
+    @Synchronized fun enableWeb(enabled:Boolean){
+        check(hosting && !direct && admitted && !stopped)
+        if(enabled && browser==null)browser=BrowserHost(this)
+        if(!enabled)stopBrowser()
+    }
+    @Synchronized private fun stopBrowser(){
+        val old=browser
+        browser=null
+        old?.close()
+    }
+    fun browserClosed(peer:BrowserPeer){
+        if(!stopped){
+            ask("browserClosed",JSONObject().put("peer",peer.id))
+            notifyPeers()
+        }
+    }
+    private fun browserRequest(peer:BrowserPeer,req:JSONObject):JSONObject {
+        check(!stopped && hosting && !direct && !peer.socket.isClosed)
+        return authorize(peer.id,req.put("attempt",peer.attempt).put("v",1),null)
+    }
+    fun browserSync(peer:BrowserPeer,input:JSONObject):JSONObject{
+        val result=JSONObject().put("v",1)
+        if(!peer.admitted){
+            if(peer.name.isEmpty()){
+                val label=input.getString("name").trim()
+                require(label.length in 1..34)
+                peer.name=label+" · Web"
+            }
+            val decision=browserRequest(peer,frame(Op.JOIN).put("name",peer.name)).getJSONObject("reply")
+            if(decision.getString("state")!="ok")return decision.put("code",code(peer.id)).put("v",1)
+            peer.admitted=true
+            result.put("token",peer.token).put("self",peer.id)
+            notifyPeers()
+        }
+        if(input.optBoolean("read"))peer.read=peer.after
+        val req=frame(Op.SYNC).put("after",peer.after).put("read",peer.read)
+        if(input.has("text")){
+            val text=input.getString("text")
+            require(text.isNotBlank() && text.length<=3000)
+            req.put("message",JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",text)
+                .put("sentAt",System.currentTimeMillis()))
+        }
+        val allowed=browserRequest(peer,req)
+        peer.checkAccess()
+        allowed.optJSONObject("message")?.let { save(it,1) }
+        if(allowed.optBoolean("changed"))notifyPeers()
+        val members=allowed.getJSONObject("room").getJSONArray("members")
+        val online=(0 until members.length()).count { members.getJSONObject(it).optBoolean("online") }
+        val rows=db.list(local,"rowid > "+peer.after,"rowid LIMIT 20")
+        val messages=JSONArray()
+        var bytes=0
+        for(m in rows){
+            m.remove("reactions")
+            bytes+=m.toString().toByteArray().size
+            if(bytes>56000)break
+            messages.put(m)
+            peer.after=m.getLong("row")
+        }
+        return result.put("state","ok").put("title",title).put("online",online)
+            .put("messages",messages).put("more",rows.size==20 || messages.length()<rows.size)
+    }
+    fun browserFile(peer:BrowserPeer,key:String):File{
+        peer.checkAccess()
+        val m=checkNotNull(db.visible(local,key))
+        val req=frame(Op.GET).put("key",key).put("version",m.getString("version")).put("pos",0)
+        check(browserRequest(peer,req).getString("op")=="GET")
+        return file(m).also { check(it.isFile && it.length()==m.getLong("size")) }
+    }
+    fun browserUpload(peer:BrowserPeer,label:String,size:Long,input:InputStream){
+        peer.checkAccess()
+        require(label.length in 1..200 && label.isNotBlank() && size in 1..LIMIT)
+        val tmp=File.createTempFile("browser",null,ctx.cacheDir)
+        try{
+            require(tmp.usableSpace>size+33554432L)
+            val sha=java.security.MessageDigest.getInstance("SHA-256")
+            tmp.outputStream().use { out ->
+                val buffer=ByteArray(65536)
+                var left=size
+                while(left>0){
+                    peer.checkAccess()
+                    val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
+                    require(n>0)
+                    sha.update(buffer,0,n)
+                    out.write(buffer,0,n)
+                    left-=n
+                }
+            }
+            val message=JSONObject().put("messageId",UUID.randomUUID().toString()).put("text",label)
+                .put("size",size).put("version",digest(sha.digest())).put("sentAt",System.currentTimeMillis())
+            val m=browserRequest(peer,frame(Op.PUT).put("message",message)).getJSONObject("message")
+            peer.checkAccess()
+            check(tmp.renameTo(file(m)))
+            save(m,1)
+        }finally{tmp.delete()}
+    }
+    private fun authorize(peer:String, req:JSONObject, link:Link?):JSONObject {
         check(allowed())
         if(direct) {
             require(peer==peerId && req.getString("op") in listOf("JOIN","SYNC"))
@@ -368,9 +465,9 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         return ask("server",JSONObject()
         .put("read",if(req.optString("op")=="SYNC")db.position(local) else 0)
         .put("access",if(!direct && req.optString("op")=="JOIN") journal.access else null)
-        .put("direct",direct).put("observed",link.socket.inetAddress.hostAddress)
+        .put("direct",direct).put("browser",link==null).put("observed",link?.socket?.inetAddress?.hostAddress ?: "")
         .put("wake",dialogs.containsKey(peer))
-        .put("endpoint",if(direct)null else JSONObject().put("port",directPort).put("address",link.socket.localAddress.hostAddress))
+        .put("endpoint",if(direct || link==null)null else JSONObject().put("port",directPort).put("address",link.socket.localAddress.hostAddress))
         .put("ownerId",ownerId).put("ownerName",name).put("title",title)
         .put("latest",if(req.optString("op")=="SYNC") db.latest(local) else 0)
         .put("peer",peer).put("request",req).put("code",code(peer))
@@ -752,6 +849,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             .put("phase",phase).put("admitted",admitted).put("code",code(identity.id)).put("port",port)
             .put("roomId",roomId).put("ownerId",ownerId).put("title",title).put("hotspot",hotspot.info)
         if(!admitted) return result
+        browser?.let { result.put("webPort",it.port).put("webFingerprint",identity.certificateHash) }
         val (count,first)=unread()
         result.put("unread",count).put("firstUnread",first).put("read",db.position(local))
         result.put("muted",ctx.getSharedPreferences("alerts",0).getBoolean(local,false))
@@ -794,6 +892,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     // Only explicit owner exit, never a dropped socket. Bound the final flush off the UI thread.
     fun finish() {
         stopped=true
+        stopBrowser()
         val links=endSubscribers.toList()
         if(!hosting || links.isEmpty()){close();return}
         val sent=CountDownLatch(links.size)
@@ -810,6 +909,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     override fun close() {
         stopped=true
         phase="closed"
+        stopBrowser()
         search?.stop()
         dialogs.values.forEach { it.close() }
         dialogs.clear()

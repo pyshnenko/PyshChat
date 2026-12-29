@@ -77,13 +77,14 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/browserAssets"))
     namespace "com.pyshchat"
     defaultConfig {
         applicationId "com.pyshchat"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 11
-        versionName "0.1.9"
+        versionCode 12
+        versionName "0.1.10"
     }
     buildTypes {
         debug {
@@ -96,6 +97,14 @@ android {
         }
     }
 }
+
+def bundleBrowser = tasks.register("bundleBrowser", Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine "node", "browser/build.mjs"
+    inputs.files(fileTree("../../browser"), file("../../web/style.css"), file("../../package-lock.json"))
+    outputs.dir(layout.buildDirectory.dir("generated/browserAssets"))
+}
+tasks.named("preBuild").configure { dependsOn(bundleBrowser) }
 
 // Passwords are read by apksigner, never passed as command-line values.
 def signingDir = new File(System.getProperty("user.home"), ".android/pyshchat")

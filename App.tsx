@@ -80,10 +80,14 @@ function Request({
           <Text style={s.text}>Код: {guest.code}</Text>
         </View>
       </View>
-      <View style={s.row}>
-        <Text style={s.text}>Запомнить устройство</Text>
-        <Switch value={remember} onValueChange={set} />
-      </View>
+      {guest.browser ? (
+        <Text style={s.text}>Браузер · разовый доступ</Text>
+      ) : (
+        <View style={s.row}>
+          <Text style={s.text}>Запомнить устройство</Text>
+          <Switch value={remember} onValueChange={set} />
+        </View>
+      )}
       <View style={s.row}>
         <Button label="Принять" onPress={() => decide(true, remember)} />
         <Button subtle label="Отклонить" onPress={() => decide(false, false)} />
@@ -598,6 +602,49 @@ function Chat() {
                           {image ? (
                             <Image source={{ uri: image }} style={s.qr} />
                           ) : null}
+                          <View style={s.card}>
+                            <View style={s.row}>
+                              <Text style={[s.label, s.fill]}>
+                                Вход через браузер
+                              </Text>
+                              <Switch
+                                accessibilityLabel="Вход через браузер"
+                                value={!!room.webPort}
+                                onValueChange={enabled => {
+                                  run('web', { enabled });
+                                }}
+                              />
+                            </View>
+                            {room.webPort ? (
+                              <>
+                                <Text style={s.text}>
+                                  Откройте на компьютере в той же сети:
+                                </Text>
+                                {state.addresses?.map(host => (
+                                  <Text selectable key={host} style={s.label}>
+                                    {'https://' + host + ':' + room.webPort}
+                                  </Text>
+                                ))}
+                                <Text style={s.text}>
+                                  Сертификат локальный. Перед входом сравните
+                                  его SHA-256 в браузере с отпечатком ниже. Если
+                                  они отличаются, не подключайтесь.
+                                </Text>
+                                <Text selectable style={s.text}>
+                                  {room.webFingerprint}
+                                </Text>
+                                <Text style={s.text}>
+                                  Вернитесь в чат и сверьте код заявки.
+                                  Отключение закроет все веб-сеансы.
+                                </Text>
+                              </>
+                            ) : (
+                              <Text style={s.text}>
+                                Общий чат и файлы без установки на компьютер.
+                                Только для этой комнаты.
+                              </Text>
+                            )}
+                          </View>
                           {trusted}
                           {network}
                         </>

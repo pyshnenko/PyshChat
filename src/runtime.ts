@@ -49,6 +49,12 @@ function control(kind: string, session: string, raw: unknown) {
           fingerprint(data.other),
         ),
       };
+    case 'browserClosed': {
+      const peer = fingerprint(data.peer);
+      servers.get(session)?.closeBrowser(peer);
+      alertEvent({ kind: 'decided', session, id: peer });
+      return {};
+    }
     case 'server': {
       let server = servers.get(session);
       if (!server) {
@@ -72,6 +78,7 @@ function control(kind: string, session: string, raw: unknown) {
         latest,
         observed,
         direct,
+        data.browser === true,
       );
       if (joining) {
         const guest = server.pending.find(g => g.id === data.peer);
@@ -209,15 +216,18 @@ export async function call(
   if (action === 'decide') {
     check(server);
     const peer = fingerprint(data.id);
+    const remember =
+      data.remember === true &&
+      !server.pending.find(g => g.id === peer)?.browser;
     const name = server.decide(
       peer,
       id(data.attempt),
       data.accept === true,
-      data.remember === true,
+      remember,
     );
     await persist(server);
     alertEvent({ kind: 'decided', session, id: peer });
-    if (data.accept && data.remember)
+    if (data.accept && remember)
       await api.command('remember', JSON.stringify({ id: peer, name }));
     return {};
   }

@@ -5,5 +5,5 @@
     "types": ["jest"]
   },
   "include": ["**/*.ts", "**/*.tsx"],
-  "exclude": ["**/node_modules", "**/Pods", ".npm", ".gradle", "web"]
+  "exclude": ["**/node_modules", "**/Pods", ".npm", ".gradle", "web", "browser"]
 }

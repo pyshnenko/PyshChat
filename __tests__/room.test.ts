@@ -243,3 +243,31 @@ test('caption waits for its upload without blocking unrelated text', () => {
   ).toEqual(attachment);
   expect(nextBatch({ ...data, queue: [edit] }).request.message).toEqual(edit);
 });
+
+test('browser grants are temporary, revocable and cannot use saved trust', () => {
+  const server = new RoomServer();
+  const request = (packet: object) =>
+    server.handle(peer, packet, '123', true, Date.now(), 0, '', false, true);
+  expect(request(join)).toMatchObject({ reply: { state: 'pending' } });
+  expect(server.pending[0].browser).toBe(true);
+  const download = {
+    v: 1,
+    attempt,
+    op: 'GET',
+    key: peer + ':' + attempt,
+    pos: 0,
+    version: peer,
+  };
+  expect(() => request(sync)).toThrow();
+  expect(() => request(download)).toThrow();
+  server.decide(peer, attempt, true, true);
+  expect(server.snapshot().grants).toEqual({});
+  expect(request(sync)).toMatchObject({ message: { sender: peer, name: 'B' } });
+  expect(request(download)).toMatchObject({ op: 'GET' });
+  server.remove(peer);
+  expect(() => request(download)).toThrow();
+  expect(() => request(sync)).toThrow();
+  expect(request(join)).toMatchObject({ reply: { state: 'pending' } });
+  server.closeBrowser(peer);
+  expect(server.pending).toHaveLength(0);
+});

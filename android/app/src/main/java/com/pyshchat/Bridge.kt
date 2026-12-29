@@ -289,6 +289,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     discovery.scan()
                 }
                 "settings" -> activity.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                "web" -> room!!.enableWeb(p.getBoolean("enabled"))
                 "local" -> { check(room!!.hosting); room.hotspot.start() }
                 "hotspot" -> runCatching { activity.startActivity(Intent("android.settings.TETHER_SETTINGS")) }
                     .getOrElse { activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }

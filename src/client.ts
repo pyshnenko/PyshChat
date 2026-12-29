@@ -102,6 +102,7 @@ function parseRoom(raw: unknown) {
       );
       return {
         id: fingerprint(member.id),
+        ...(member.browser === true ? { browser: true } : {}),
         ...(member.endpoint ? { endpoint: endpoint(member.endpoint) } : {}),
         name: string(member.name, 40),
         ...(login ? { login } : {}),

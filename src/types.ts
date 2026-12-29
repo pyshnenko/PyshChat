@@ -7,12 +7,14 @@ export type Target = {
 };
 export type Profile = { name: string; login: string; photo?: string };
 export type Guest = Partial<Profile> & {
+  browser?: boolean;
   attempt: string;
   id: string;
   name: string;
   code: string;
 };
 export type Member = Partial<Profile> & {
+  browser?: boolean;
   hasPhoto?: boolean;
   endpoint?: import('./direct').Endpoint;
   id: string;
@@ -79,6 +81,8 @@ export type Session = {
   title: string;
   hosting: boolean;
   hotspot?: string;
+  webPort?: number;
+  webFingerprint?: string;
   port: number;
   status: string;
   error: string;

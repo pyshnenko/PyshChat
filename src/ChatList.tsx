@@ -19,7 +19,10 @@ export function ChatList({
 }) {
   const { styles: s } = useStyles();
   const peers = room.members.filter(
-    m => m.id !== room.deviceId && (m.online || room.dialogs?.[m.id]),
+    m =>
+      !m.browser &&
+      m.id !== room.deviceId &&
+      (m.online || room.dialogs?.[m.id]),
   );
   return (
     <ScrollView contentContainerStyle={s.stack}>

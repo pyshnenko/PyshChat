@@ -16,6 +16,7 @@ type Admission = ReturnType<typeof profileFields> & {
   read: number;
   lastSeen: number;
   events?: boolean;
+  browser?: boolean;
   attempt: string;
   name: string;
   code: string;
@@ -52,6 +53,7 @@ export class RoomServer {
       .filter(([, g]) => g.state === 'ok')
       .map(([peer, g]) => ({
         id: peer,
+        ...(g.browser ? { browser: true } : {}),
         ...(g.endpoint ? { endpoint: peerRoute(g.endpoint, observed) } : {}),
         name: g.name,
         ...(g.login ? { login: g.login, photo: g.photo } : {}),
@@ -91,14 +93,21 @@ export class RoomServer {
     const g = this.guests.get(peer);
     check(g?.state === 'pending' && g.attempt === attempt);
     g.state = accept ? 'ok' : 'denied';
-    g.remember = accept && remember;
-    if (accept) this.grants.set(peer, attempt);
+    g.remember = !g.browser && accept && remember;
+    if (accept && !g.browser) this.grants.set(peer, attempt);
     else this.grants.delete(peer);
     return g.name;
+  }
+  closeBrowser(peer: string) {
+    if (!this.guests.get(peer)?.browser) return;
+    this.guests.delete(peer);
+    this.sent.delete(peer);
+    for (const cache of this.sent.values()) cache.delete(peer);
   }
   remove(peer: string) {
     const guest = this.guests.get(peer);
     check(guest?.state === 'ok');
+    if (guest.browser) return this.closeBrowser(peer);
     this.grants.delete(peer);
     this.manualOnly.add(peer);
     this.removedAttempts.set(peer, guest.attempt);
@@ -160,6 +169,7 @@ export class RoomServer {
     latest = Number.MAX_SAFE_INTEGER,
     observed = '',
     direct = false,
+    browser = false,
   ) {
     fingerprint(peer);
     const req = record(raw);
@@ -169,16 +179,19 @@ export class RoomServer {
       check(req.op === 'JOIN' || req.op === 'SYNC');
       return { op: 'REMOVED', reply: { state: 'removed' } };
     }
-    if (req.op === 'JOIN')
-      return this.join(
+    if (req.op === 'JOIN') {
+      const joined = this.join(
         peer,
         attempt,
         string(req.name, 40),
         code,
-        remember && !this.manualOnly.has(peer),
+        !browser && remember && !this.manualOnly.has(peer),
         now,
         profileFields(req.profile),
       );
+      if (browser) this.guests.get(peer)!.browser = true;
+      return joined;
+    }
     const g = this.guests.get(peer);
     check(g?.state === 'ok' && g.attempt === attempt);
     switch (req.op) {

@@ -34,6 +34,7 @@ class Identity : X509ExtendedKeyManager(), X509TrustManager {
         chain[0].verify(chain[0].publicKey)
     }
     override fun checkServerTrusted(chain: Array<out X509Certificate>, type: String) = checkClientTrusted(chain, type)
+    val certificateHash by lazy { hash(getCertificateChain(alias)[0].encoded) }
     val id = hash(getCertificateChain(alias)[0].publicKey.encoded)
     fun client(pin: String?): SSLContext {
         if (pin == null) return tls
