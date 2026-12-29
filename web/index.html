@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Pysh Chat Web</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <aside>
+        <header>
+          <svg
+            viewBox="0 0 42 36"
+            width="38"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M7 3H21Q26 3 26 8V17Q26 22 21 22H12L5 27V21Q2 20 2 16V8Q2 3 7 3Z"
+            />
+            <path
+              d="M30 11H34Q39 11 39 16V24Q39 28 36 29V34L29 29H20Q16 29 16 26"
+            /></svg
+          >Pysh Chat <small>WEB</small>
+        </header>
+        <section id="login">
+          <h1>Войти в комнату</h1>
+          <p>
+            Подключите ноутбук и телефон к одной сети Wi-Fi. На телефоне
+            откройте приглашение в комнату.
+          </p>
+          <form id="join">
+            <label
+              >Ваше имя<input
+                id="name"
+                maxlength="40"
+                placeholder="Например, Антон"
+                required
+            /></label>
+            <label
+              >Адрес комнаты<input
+                id="address"
+                maxlength="1024"
+                placeholder="192.168.1.10:48573"
+                required
+            /></label>
+            <button>Отправить заявку →</button>
+          </form>
+          <details>
+            <summary>Как подключиться по QR?</summary>
+            <p>
+              Скопируйте содержимое QR-кода приглашения и вставьте вместо
+              адреса. Так приложение сверит ключ владельца до отправки заявки.
+            </p>
+          </details>
+        </section>
+        <section id="session" hidden>
+          <h1 id="title"></h1>
+          <p id="status" role="status"></p>
+          <div id="verify">
+            Сверьте код с владельцем перед одобрением<strong id="code"></strong>
+          </div>
+          <button id="leave">Выйти</button>
+        </section>
+        <footer>Локальная сеть · 0.1.9</footer>
+      </aside>
+      <section id="idle">
+        <div class="radar"><i></i><b>•••</b></div>
+        <h2>Чат без интернета</h2>
+        <p>
+          Сообщения и файлы передаются<br />через телефон владельца комнаты.
+        </p>
+      </section>
+      <section id="chat" hidden>
+        <div id="messages"></div>
+        <form id="compose">
+          <label class="icon" title="Прикрепить файл"
+            >＋<input
+              type="file"
+              id="file"
+              aria-label="Прикрепить файл" /></label
+          ><input
+            id="text"
+            autocomplete="off"
+            maxlength="3000"
+            placeholder="Сообщение"
+            aria-label="Сообщение"
+            required
+          /><button aria-label="Отправить">➤</button>
+        </form>
+      </section>
+      <output hidden id="notice"></output>
+    </main>
+  </body>
+</html>

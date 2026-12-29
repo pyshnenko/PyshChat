@@ -1,4 +1,14 @@
-# Pysh Chat · Android
+# Pysh Chat · Android и Web
+
+**[Скачать Pysh Chat Web 0.1.9 для Windows x64](https://spamigor.ru/demoFiles/pyshchat/PyshChat-Web-0.1.9-win-x64.zip)** · 33 МиБ · [ZIP в репозитории](./releases/web-0.1.9/PyshChat-Web-0.1.9-win-x64.zip)
+
+Распакуйте архив и запустите `PyshChat.cmd`. В браузере введите адрес комнаты с телефона. Работает без интернета, Node.js включён. Поддерживаются общий чат и файлы. [Инструкция и ограничения](./web/README.md).
+
+SHA-256 ZIP: `ca50581bd076d4f404c5f09afb12b9ec9df9d4099799ac6a30939e90c69e1258`
+
+Сборка веб-клиента на Windows после `npm ci`: `./web/build.ps1` (нужен интернет для первой загрузки Node.js). Для проверки распакованного архива: `node web/smoke.mjs <папка>`. Проверка типов: `npx tsc -p web --noEmit`. Веб-релиз использует тег `web-0.1.9`, не меняет Android-манифест.
+
+## Android
 
 **[Скачать Pysh Chat 0.1.9 для Android](https://github.com/pyshnenko/PyshChat/raw/refs/tags/0.1.9/releases/0.1.9/PyshChat-0.1.9.apk)** · 60,8 МиБ · Android 7.0 и выше
 
