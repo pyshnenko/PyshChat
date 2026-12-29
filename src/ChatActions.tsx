@@ -37,12 +37,15 @@ export function ReplySwipe({
     }
     return PanResponder.create({
       onMoveShouldSetPanResponderCapture: (_, g) =>
-        !latest.current.disabled && g.dx < -12 && -g.dx > Math.abs(g.dy) * 2,
+        !latest.current.disabled &&
+        Math.abs(g.dx) > 12 &&
+        Math.abs(g.dx) > Math.abs(g.dy) * 2,
       onPanResponderMove: (_, g) =>
-        offset.setValue(Math.max(-76, Math.min(0, g.dx))),
+        offset.setValue(Math.max(-76, Math.min(76, g.dx))),
       onPanResponderRelease: (_, g) => {
         reset();
-        if (g.dx < -52 && !latest.current.disabled) latest.current.reply();
+        if (Math.abs(g.dx) > 52 && !latest.current.disabled)
+          latest.current.reply();
       },
       onPanResponderTerminate: reset,
     });
@@ -56,7 +59,24 @@ export function ReplySwipe({
           {
             opacity: offset.interpolate({
               inputRange: [-55, 0],
+              extrapolate: 'clamp',
               outputRange: [1, 0],
+            }),
+          },
+        ]}
+      >
+        ↩
+      </Animated.Text>
+      <Animated.Text
+        pointerEvents="none"
+        style={[
+          s.arrow,
+          s.left,
+          {
+            opacity: offset.interpolate({
+              inputRange: [0, 55],
+              outputRange: [0, 1],
+              extrapolate: 'clamp',
             }),
           },
         ]}
@@ -180,6 +200,7 @@ export function VoiceButton({
   );
 }
 const s = StyleSheet.create({
+  left: { left: 10, right: undefined },
   arrow: {
     position: 'absolute',
     right: 10,

@@ -34,6 +34,13 @@ type Props = {
 export function ChatThread({ group, room: live, media, run }: Props) {
   const [pages, setPages] = useState<number[]>([]);
   const before = pages.at(-1);
+  const [target, setTarget] = useState<number>();
+  function jump(row: number) {
+    setTarget(row);
+    Keyboard.dismiss();
+    pick([]);
+    setPages(stack => (stack.at(-1) === row + 1 ? stack : [...stack, row + 1]));
+  }
   const [page, setPage] = useState<{
     before: number;
     messages?: Message[];
@@ -283,13 +290,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
         </View>
       ) : live.pinned && !keyboard ? (
         <View style={s.context}>
-          <Pressable
-            style={s.fill}
-            onPress={() => {
-              pick([]);
-              setPages([live.pinned!.row + 1]);
-            }}
-          >
+          <Pressable style={s.fill} onPress={() => jump(live.pinned!.row)}>
             <Text style={s.accent}>Закреплённое сообщение</Text>
             <Text style={s.muted} numberOfLines={1}>
               {live.pinned.text}
@@ -320,8 +321,10 @@ export function ChatThread({ group, room: live, media, run }: Props) {
           >
             <Text style={s.accent}>К более новым ↓</Text>
           </Pressable>
-          <Pressable onPress={() => setPages([])}>
-            <Text style={s.accent}>К последним</Text>
+          <Pressable accessibilityRole="button" onPress={() => setPages([])}>
+            <Text style={s.accent}>
+              К последним ↓{live.unread ? ' · ' + live.unread : ''}
+            </Text>
           </Pressable>
         </View>
       ) : null}
@@ -338,6 +341,11 @@ export function ChatThread({ group, room: live, media, run }: Props) {
               : undefined
           }
           historical={!!before}
+          jump={jump}
+          unread={live.unread ?? 0}
+          target={
+            target !== undefined && before === target + 1 ? target : undefined
+          }
           picked={picked}
           toggle={toggle}
           reply={m => compose(m, false)}

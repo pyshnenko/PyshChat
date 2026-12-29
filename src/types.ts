@@ -26,7 +26,7 @@ export type Message = {
   sentAt?: number;
   archive?: string;
   replyTo?: string;
-  quote?: { name: string; text: string };
+  quote?: { row?: number; name: string; text: string };
   forwardedFrom?: string;
   edited?: boolean;
   caption?: string;

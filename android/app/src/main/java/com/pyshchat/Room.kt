@@ -780,10 +780,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         result.put("more",rows.size>limit)
         result.put("messages",JSONArray(rows.take(limit).reversed().map { m ->
             m.put("mine",m.getString("sender")==identity.id).put("key",m.key())
-            if(m.has("replyTo"))db.visible(local,m.getString("replyTo"))?.let { original ->
-                m.put("quote",JSONObject().put("name",original.getString("name"))
-                    .put("text",original.optString("caption",original.getString("text")).take(160)))
-            }
+            if(m.has("replyTo")) m.put("quote",db.quote(local,m.getString("replyTo")))
             if(m.has("version")) {
                 val saved=file(m)
                 m.put("ready",saved.exists()).put("bytes",progress[m.key()] ?: part(m).length())

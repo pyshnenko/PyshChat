@@ -48,6 +48,9 @@ type Props = {
   toggle: (m: Message) => void;
   react: (m: Message, emoji: string) => void;
   historical: boolean;
+  jump: (row: number) => void;
+  unread: number;
+  target?: number;
   older?: () => void;
   covered: boolean;
   menu: (m: Message) => void;
@@ -61,6 +64,9 @@ export function ChatFeed({
   toggle,
   react,
   historical,
+  jump,
+  unread,
+  target,
   older,
   covered,
   light,
@@ -71,6 +77,16 @@ export function ChatFeed({
   const theme = light ? day : night;
   const [playing, play] = useState('');
   const [viewer, show] = useState<Message>();
+  const list = useRef<FlatList<Message>>(null);
+  const [away, setAway] = useState(false);
+  const [viewport, setViewport] = useState(0);
+  const [contentHeight, setContentHeight] = useState(0);
+  const [highlight, setHighlight] = useState(target);
+  useEffect(() => {
+    if (target === undefined) return;
+    const timer = setTimeout(() => setHighlight(undefined), 1800);
+    return () => clearTimeout(timer);
+  }, [target]);
   const position = useRef(0);
   const screenWidth = useWindowDimensions().width;
   const width = Math.min(screenWidth * 0.68, 360);
@@ -127,11 +143,20 @@ export function ChatFeed({
       show(undefined);
   }, [room.messages, viewer]);
   return (
-    <>
+    <View style={s.list}>
       {!data.length ? (
         <Text style={theme.muted}>Пока нет сообщений. Напишите первым.</Text>
       ) : null}
       <FlatList
+        ref={list}
+        maintainVisibleContentPosition={{
+          minIndexForVisible: 0,
+          autoscrollToTopThreshold: 40,
+        }}
+        onLayout={event => setViewport(event.nativeEvent.layout.height)}
+        onContentSizeChange={(_, height) => setContentHeight(height)}
+        onScroll={event => setAway(event.nativeEvent.contentOffset.y > 40)}
+        scrollEventThrottle={64}
         ListFooterComponent={
           older ? (
             <Pressable onPress={older} accessibilityRole="button">
@@ -187,7 +212,7 @@ export function ChatFeed({
                 theme.bubble,
                 m.mine && s.mine,
                 m.mine && theme.mine,
-                chosen && s.chosen,
+                (chosen || highlight === m.row) && s.chosen,
               ]}
             >
               {!room.peerId ? (
@@ -197,7 +222,13 @@ export function ChatFeed({
                 <Text style={theme.author}>Переслано от {m.forwardedFrom}</Text>
               ) : null}
               {m.replyTo ? (
-                <View style={[s.quote, { borderColor: theme.author.color }]}>
+                <Pressable
+                  disabled={!m.quote?.row}
+                  accessibilityRole="button"
+                  accessibilityLabel="К исходному сообщению"
+                  onPress={() => m.quote?.row && jump(m.quote.row)}
+                  style={[s.quote, { borderColor: theme.author.color }]}
+                >
                   <Text style={theme.author} numberOfLines={1}>
                     {m.quote?.name ?? 'Сообщение удалено'}
                   </Text>
@@ -206,7 +237,7 @@ export function ChatFeed({
                       {m.quote.text}
                     </Text>
                   ) : null}
-                </View>
+                </Pressable>
               ) : null}
               {kind === 'image' ? (
                 <Pressable
@@ -428,6 +459,23 @@ export function ChatFeed({
           );
         }}
       />
+      {!historical && away && contentHeight > viewport + 40 ? (
+        <Pressable
+          style={[s.down, theme.bubble]}
+          accessibilityRole="button"
+          accessibilityLabel={
+            'К последним сообщениям. Непрочитанных: ' + unread
+          }
+          onPress={() =>
+            list.current?.scrollToOffset({ offset: 0, animated: true })
+          }
+        >
+          {unread > 0 ? (
+            <Text style={s.count}>{unread > 99 ? '99+' : unread}</Text>
+          ) : null}
+          <Text style={[theme.author, s.arrow]}>↓</Text>
+        </Pressable>
+      ) : null}
       {viewer ? (
         <MediaViewer
           item={viewer}
@@ -435,10 +483,32 @@ export function ChatFeed({
           close={() => show(undefined)}
         />
       ) : null}
-    </>
+    </View>
   );
 }
 const s = StyleSheet.create({
+  down: {
+    position: 'absolute',
+    right: 4,
+    bottom: 10,
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    elevation: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  count: {
+    position: 'absolute',
+    top: -11,
+    backgroundColor: '#006C58',
+    color: 'white',
+    paddingHorizontal: 7,
+    borderRadius: 12,
+    lineHeight: 22,
+    fontWeight: '700',
+  },
+  arrow: { fontSize: 25 },
   voice: { paddingVertical: 8 },
   audio: { width: 1, height: 1 },
   chosen: { borderWidth: 2, borderColor: '#00AE91' },

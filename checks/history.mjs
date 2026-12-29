@@ -69,12 +69,18 @@ for (const upgrade of [false, true]) {
     'room-draft',
   );
   const row = read().rowid;
+  const quote = db.prepare(
+    source.match(/"(SELECT rowid,data FROM chat WHERE room=[^"]+)"/)[1],
+  );
+  assert.equal(quote.get('room', 'B:1').rowid, row);
+  assert.equal(quote.get('dm', 'B:1'), undefined);
   add.run('room', 'B:1', 'duplicate', 0, 0, null);
   assert.equal(read().data, 'hello');
   add.run('room', 'B:2', 'edit', 0, 1, 'B:1');
   db.prepare(sql('UPDATE chat SET data=? WHERE')).run('edited', 'room', 'B:1');
   db.prepare(sql('UPDATE chat SET seq=')).run(17, 'room', 'B:1');
   assert.equal(read().data, 'edited');
+  assert.equal(quote.get('room', 'B:1').data, 'edited');
   assert.equal(read().seq, 17);
   assert.equal(row, read().rowid);
   db.prepare(sql('UPDATE chat SET hidden=1,data=')).run(
@@ -85,6 +91,7 @@ for (const upgrade of [false, true]) {
   add.run('room', 'B:1', 'duplicate', 0, 0, null);
   assert.equal(read().hidden, 1);
   assert.equal(pin.get('room'), undefined);
+  assert.equal(quote.get('room', 'B:1'), undefined);
   assert.equal(read().data, 'removed');
   assert.equal(
     db

@@ -106,6 +106,16 @@ class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 6) 
     fun hide(room:String,key:String) {
         writableDatabase.execSQL("UPDATE chat SET hidden=1 WHERE room=? AND k=?",arrayOf(room,key))
     }
+    // The row is a local timeline cursor, never part of a message on the wire.
+    fun quote(room:String,key:String):JSONObject? = readableDatabase.rawQuery(
+        "SELECT rowid,data FROM chat WHERE room=? AND k=? AND hidden=0",arrayOf(room,key)
+    ).use {
+        if(!it.moveToFirst()) return@use null
+        val original=JSONObject(it.getString(1))
+        JSONObject().put("row",it.getLong(0)).put("name",original.getString("name"))
+            .put("text",original.optString("caption",original.getString("text")).take(160))
+    }
+
     fun visible(room:String,key:String):JSONObject? = readableDatabase.rawQuery(
         "SELECT data FROM chat WHERE room=? AND k=? AND hidden=0",arrayOf(room,key)
     ).use { if(it.moveToFirst()) JSONObject(it.getString(0)) else null }
