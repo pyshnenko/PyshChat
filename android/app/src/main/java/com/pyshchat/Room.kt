@@ -74,14 +74,12 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             if(now()-time<30000)return data
         }
     }
-    fun drainCalls():JSONArray {
-        val events=JSONArray()
-        while(events.length()<32)events.put(nextCall() ?: break)
-        return events
-    }
+    fun callAvailable()=direct && allowed()
+    fun callPhoto()=parent?.member(peerId)?.optString("photo")
+    fun logCall(event:JSONObject)=db.logCall(local,event.put("after",db.latest(local)))
     private fun receiveCall(signal:JSONObject){
-        if(direct && allowed() && signal.toString().length<=18000)
-            parent!!.calls.offer(now() to JSONObject().put("peer",peerId).put("signal",signal))
+        if(callAvailable() && signal.toString().length<=18000)
+            SessionService.phone?.receive(this,signal)
     }
     fun sendCall(signal:JSONObject){
         check(direct && allowed() && signal.toString().length<=18000)
@@ -1147,6 +1145,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         }
         if(selected=="list")result.put("draft",db.draft(local)?.take(100))
         if(selected==peerId) {
+            if(direct)result.put("callHistory",db.calls(local))
             result.put("typing",JSONArray(typingIds().filter { it!=identity.id }))
             result.put("pinned",db.pinned(local))
         }

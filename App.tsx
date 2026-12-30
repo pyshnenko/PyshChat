@@ -754,6 +754,12 @@ function Chat() {
                             <Text style={s.warn}>{active.error}</Text>
                           ) : null}
                           <ChatThread
+                            dial={
+                              privatePeer?.online && !privatePeer.noDM
+                                ? video =>
+                                    phone.calls.dial(privatePeer.id, video)
+                                : undefined
+                            }
                             key={active.session}
                             found={
                               found?.session === active.session
@@ -761,7 +767,7 @@ function Chat() {
                                 : undefined
                             }
                             locate={locate}
-                            covered={!!archive}
+                            covered={!!archive || !!phone.view}
                             room={active}
                             group={room}
                             run={channel}

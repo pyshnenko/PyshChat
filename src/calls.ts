@@ -17,13 +17,32 @@ export type Media<S extends Stream> = {
   capture(video: boolean): Promise<S>;
   connect(stream: S, remote: (s: S) => void, status: (s: string) => void): Peer;
 };
+export function duration(seconds: number) {
+  return [Math.floor(seconds / 60), seconds % 60]
+    .map(n => String(n).padStart(2, '0'))
+    .join(':');
+}
+export function useDuration(started?: number) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!started) return;
+    const timer = setInterval(() => tick(v => v + 1), 1000);
+    return () => clearInterval(timer);
+  }, [started]);
+  return started
+    ? ' · ' + duration(Math.max(0, Math.floor((Date.now() - started) / 1000)))
+    : '';
+}
 export const labels = {
   incoming: 'Входящий вызов',
   outgoing: 'Вызываем…',
   connecting: 'Соединяем…',
+  recovering: 'Восстанавливаем связь…',
   live: 'На связи',
 };
 type View<S> = {
+  id: string;
+  started?: number;
   peer: string;
   video: boolean;
   phase: keyof typeof labels;
@@ -44,7 +63,8 @@ function release(stream: Stream) {
   if (stream.release) stream.release();
   else stream.getTracks().forEach(t => t.stop());
 }
-const failed = 'Нет прямой связи для звонка. Проверьте локальную сеть.';
+const failed =
+  'Нет прямой связи для звонка. Проверьте Wi-Fi и доступ к локальной сети через VPN.';
 export class Calls<S extends Stream> {
   current?: Active<S>;
   private readonly recent = new Set<string>();
@@ -187,10 +207,15 @@ export class Calls<S extends Stream> {
           if (this.current !== c) return;
           if (state === 'connected') {
             clearTimeout(this.timeout);
+            c.started ??= Date.now();
             c.phase = 'live';
             this.update(c);
           } else if (state === 'failed' || state === 'closed') this.end(failed);
-          else if (state === 'disconnected') this.limit(c, 8000, failed);
+          else if (state === 'disconnected' && c.phase === 'live') {
+            c.phase = 'recovering';
+            this.update(c);
+            this.limit(c, 15000, failed);
+          }
         },
       );
       if (c.caller) await this.describe(c, c.pc);

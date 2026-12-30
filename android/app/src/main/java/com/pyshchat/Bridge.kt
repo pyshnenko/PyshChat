@@ -25,6 +25,13 @@ class ChatPackage : ReactPackage {
 class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule(ctx) {
     private val app=ctx.applicationContext
     val alerts=Alerts(app) { ctx.emitDeviceEvent("PyshDecision",it.toString()) }
+    fun dismissPip() {
+        val screen=ctx.currentActivity ?: return
+        screen.runOnUiThread {
+            if(android.os.Build.VERSION.SDK_INT>=26 && screen.isInPictureInPictureMode)screen.moveTaskToBack(true)
+        }
+    }
+    fun phoneEvent(event:JSONObject) { ctx.emitDeviceEvent("PyshPhone",event.toString()) }
     fun emitAlert(event:JSONObject) { ctx.emitDeviceEvent("PyshAlert",event.toString()) }
     private val updates=Updates(app)
     private val updateWorker=java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -283,7 +290,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     }
                     var selected=p.optString("selected")
                     if(room!=null) {
-                        if(p.optBoolean("poll"))result.put("calls",room.drainCalls())
+                        if(p.optBoolean("poll"))SessionService.phone?.pending(room,result)
                         result.put("alerts",alerts.settings())
                         val dest=MainActivity.destination.get()
                         if(p.optBoolean("poll") && dest!=null && room.admitted && dest.first==room.attempt &&
@@ -380,9 +387,16 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "disconnect" -> room!!.disconnect(p.getString("id"))
                 "copy" -> app.getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("Pysh Chat",p.getString("text")))
+                "phoneState" -> {
+                    check(room!=null && room.attempt==p.getString("session"))
+                    checkNotNull(SessionService.phone).update(channel(),p)
+                }
+                "audioRoute" -> result.put("route",checkNotNull(SessionService.phone).route(p.getString("route")))
                 "callSignal" -> {
                     check(room!=null && room.attempt==p.getString("session"))
-                    channel().sendCall(p.getJSONObject("signal"))
+                    val chat=channel()
+                    val data=p.getJSONObject("signal")
+                    checkNotNull(SessionService.phone).send(chat,data)
                 }
                 "typing" -> channel().setTyping(p.getBoolean("active"))
                 "draft" -> {

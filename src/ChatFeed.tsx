@@ -1,3 +1,4 @@
+import { duration } from './calls';
 import { useOptions } from './Settings';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -44,6 +45,7 @@ function Poster({ fileKey, peerId }: { fileKey: string; peerId?: string }) {
 }
 const visibility = { itemVisiblePercentThreshold: 35, minimumViewTime: 350 };
 type Props = {
+  dial?: (video: boolean) => void;
   reply: (m: Message) => void;
   picked: string[];
   toggle: (m: Message) => void;
@@ -60,6 +62,7 @@ type Props = {
   run: (action: string, data: object) => void;
 };
 export function ChatFeed({
+  dial,
   reply,
   picked,
   toggle,
@@ -141,13 +144,42 @@ export function ChatFeed({
     [hosting, update],
   );
   const data = room.messages ?? [];
+  const records = room.callHistory ?? [];
+  function history(after: number, before: number) {
+    return records
+      .filter(item => item.after >= after && item.after < before)
+      .reverse()
+      .map(item => {
+        const kind = item.video ? 'видеозвонок' : 'звонок';
+        const direction = item.missed
+          ? 'Пропущенный'
+          : item.incoming
+          ? '↙ Входящий'
+          : '↗ Исходящий';
+        return (
+          <Pressable
+            key={item.id}
+            accessibilityRole="button"
+            disabled={!dial}
+            onPress={() => dial?.(item.video)}
+          >
+            <Text style={[s.divider, theme.bubble, theme.author]}>
+              {direction} {kind}
+              {item.seconds >= 0 ? ' · ' + duration(item.seconds) : ''} ·{' '}
+              {dayLabel(item.sentAt)} {clockLabel(item.sentAt)}
+            </Text>
+          </Pressable>
+        );
+      });
+  }
+
   useEffect(() => {
     if (viewer && !room.messages?.some(m => m.key === viewer.key))
       show(undefined);
   }, [room.messages, viewer]);
   return (
     <View style={s.list}>
-      {!data.length ? (
+      {!data.length && !records.length ? (
         <Text style={theme.muted}>Пока нет сообщений. Напишите первым.</Text>
       ) : null}
       <FlatList
@@ -160,6 +192,11 @@ export function ChatFeed({
         onContentSizeChange={(_, height) => setContentHeight(height)}
         onScroll={event => setAway(event.nativeEvent.contentOffset.y > 40)}
         scrollEventThrottle={64}
+        ListHeaderComponent={
+          !historical ? (
+            <View>{history(data.at(-1)?.row ?? 0, Infinity)}</View>
+          ) : null
+        }
         ListFooterComponent={
           older ? (
             <Pressable onPress={older} accessibilityRole="button">
@@ -443,6 +480,7 @@ export function ChatFeed({
           // An inverted FlatList reverses the cell's direct children.
           return (
             <View>
+              {history(previous?.row ?? (room.more ? m.row : 0), m.row)}
               {date}
               {divider}
               <ReplySwipe

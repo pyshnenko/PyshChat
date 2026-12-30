@@ -12,6 +12,11 @@ class MainActivity : ReactActivity() {
   }
 
   private fun capture(intent: android.content.Intent?) {
+    if(intent?.action=="com.pyshchat.ANSWER"){
+      SessionService.phone?.answer(intent.getStringExtra("token"))
+      intent.removeExtra("token")
+      return
+    }
     if (intent?.action != "com.pyshchat.OPEN_CHAT") return
     val session = intent.getStringExtra("session") ?: return
     val peer = intent.getStringExtra("peerId") ?: return
@@ -23,6 +28,17 @@ class MainActivity : ReactActivity() {
     if(chatOptions().optBoolean("lock"))window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     capture(intent)
     super.onCreate(savedInstanceState)
+  }
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if(android.os.Build.VERSION.SDK_INT>=26 && SessionService.phone?.videoActive==true && !chatOptions().optBoolean("lock"))
+      runCatching { enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build()) }
+  }
+
+  override fun onPictureInPictureModeChanged(active:Boolean,config:android.content.res.Configuration) {
+    super.onPictureInPictureModeChanged(active,config)
+    SessionService.bridge?.phoneEvent(org.json.JSONObject().put("pip",active))
   }
 
   override fun onNewIntent(intent: android.content.Intent) {

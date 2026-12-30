@@ -6,13 +6,14 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(context, if(temporary)null else "chat.db", null, 6) {
+class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(context, if(temporary)null else "chat.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
         createSessionTable(db)
         createReads(db)
         db.createArchive()
         createExtras(db)
+        createCalls(db)
     }
     private fun createReads(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE reads(room TEXT PRIMARY KEY, position INTEGER NOT NULL, baseline INTEGER NOT NULL)")
@@ -56,6 +57,18 @@ class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(cont
         }
         if(old<5)db.createArchive()
         if(old<6)createExtras(db)
+        if(old<7)createCalls(db)
+    }
+    private fun createCalls(db:SQLiteDatabase) {
+        db.execSQL("CREATE TABLE calls(room TEXT, id TEXT, data TEXT, PRIMARY KEY(room,id))")
+    }
+    fun logCall(room:String,event:JSONObject) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO calls(room,id,data) VALUES(?,?,?)",arrayOf(room,event.getString("id"),event.toString()))
+    }
+    fun calls(room:String)=org.json.JSONArray().apply {
+        readableDatabase.rawQuery("SELECT data FROM calls WHERE room=? ORDER BY rowid DESC LIMIT 100",arrayOf(room)).use {
+            while(it.moveToNext())put(JSONObject(it.getString(0)))
+        }
     }
     private fun createExtras(db:SQLiteDatabase) {
         db.execSQL("CREATE TABLE extras(room TEXT PRIMARY KEY, draft TEXT, pinned TEXT)")
@@ -96,6 +109,7 @@ class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(cont
                 }
             }
             db.delete("archive","room=?",arrayOf(room))
+            db.delete("calls","room=?",arrayOf(room))
             db.delete("extras","room=?",arrayOf(room))
             db.delete("titles","room=?",arrayOf(room))
             db.setTransactionSuccessful()

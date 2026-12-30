@@ -59,6 +59,15 @@ export type Stats = {
   receivedBytes: number;
 };
 export type Session = {
+  callHistory?: {
+    id: string;
+    incoming: boolean;
+    video: boolean;
+    missed: boolean;
+    seconds: number;
+    after: number;
+    sentAt: number;
+  }[];
   securityCode?: string;
   roomDM?: boolean;
   fileLimit?: number;
@@ -114,7 +123,7 @@ export type StorageInfo = {
   recoverable: boolean;
 };
 export type State = {
-  calls?: { peer: string; signal: unknown }[];
+  calls?: { peer: string; signal: { id: string }; answer?: boolean }[];
   draft?: string;
   storage?: StorageInfo;
   messages?: Message[];

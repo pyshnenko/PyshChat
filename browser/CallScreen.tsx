@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { labels, useCalls, type Media } from '../src/calls';
+import { useDuration, labels, useCalls, type Media } from '../src/calls';
 export const media: Media<MediaStream> = {
   capture: video => navigator.mediaDevices.getUserMedia({ audio: true, video }),
   connect(stream, remote, status) {
@@ -70,6 +70,7 @@ export function CallScreen({
   view,
   calls,
 }: ReturnType<typeof useCalls<MediaStream>> & { name?: string }) {
+  const elapsed = useDuration(view?.started);
   if (!view) return null;
   const { phase, local, remote, video, hidden, muted } = view;
   return (
@@ -81,6 +82,7 @@ export function CallScreen({
       <h2>{name}</h2>
       <span>
         {video ? 'Видеозвонок' : 'Аудиозвонок'} · {labels[phase]}
+        {elapsed}
       </span>
       <div>
         {remote && <Playback stream={remote} />}

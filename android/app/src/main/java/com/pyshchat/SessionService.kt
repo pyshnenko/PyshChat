@@ -9,11 +9,13 @@ import android.os.Looper
 
 class SessionService : Service() {
     companion object {
+        @Volatile var phone:Phone?=null
         @Volatile var room: Room? = null
         @Volatile var discovery: Discovery? = null
         @Volatile var bridge:Bridge? = null
         @Volatile var restoring=false
         @Synchronized fun finishRoom() {
+            phone?.shutdown()
             restoring=false
             discovery?.stop()
             room?.journal?.finish()
@@ -33,6 +35,7 @@ class SessionService : Service() {
     private var confirmUntil=0L
     private val tick=object:Runnable {
         override fun run(){
+            phone?.checkPeer()
             val active=room
             if(active==null && !restoring){stopSelf();return}
             if(active?.phase=="closed" || active?.phase=="securityError" || active?.phase=="rejected"){stopSelf();return}
@@ -57,7 +60,7 @@ class SessionService : Service() {
                     active?.hosting==true -> "Завершить сеанс"
                     else -> "Выйти"
                 },action(if(confirming)"confirm" else "stop"))
-                startForeground(73,builder.build())
+                phone?.foreground(builder.build())
             }
             handler.postDelayed(this,4000)
         }
@@ -67,6 +70,7 @@ class SessionService : Service() {
     override fun onBind(intent: Intent?) = null
     override fun onCreate() {
         super.onCreate()
+        phone=Phone(this)
         if(Build.VERSION.SDK_INT>=26)getSystemService(NotificationManager::class.java)!!.createNotificationChannel(
             NotificationChannel(channel,"Локальная связь",NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
         runCatching { connectivity.registerNetworkCallback(NetworkRequest.Builder()
@@ -74,6 +78,10 @@ class SessionService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val cmd=intent?.action
+        if(cmd=="hangup"){
+            phone?.hangup(intent.getStringExtra("token"))
+            return if(room==null){stopSelf();START_NOT_STICKY} else START_STICKY
+        }
         if(cmd=="reply" || cmd=="accept" || cmd=="deny") {
             runCatching { bridge?.alerts?.act(requireNotNull(intent)) }
             return if(room==null){stopSelf();START_NOT_STICKY} else START_STICKY
@@ -105,6 +113,8 @@ class SessionService : Service() {
         return START_STICKY
     }
     override fun onDestroy() {
+        phone?.shutdown()
+        phone=null
         handler.removeCallbacksAndMessages(null)
         runCatching { connectivity.unregisterNetworkCallback(callback) }
         super.onDestroy()

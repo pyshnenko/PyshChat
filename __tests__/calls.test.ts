@@ -1,4 +1,4 @@
-import { Calls, type Signal } from '../src/calls';
+import { duration, Calls, type Signal } from '../src/calls';
 
 const invite: Signal = { id: 'session-1', kind: 'invite', video: false };
 function fixture() {
@@ -13,13 +13,29 @@ function fixture() {
   };
   const send = jest.fn(async (_peer: string, _signal: Signal) => {});
   const notice = jest.fn();
+  let status: (s: string) => void = jest.fn();
   const calls = new Calls(
-    { capture, connect: () => pc },
+    {
+      capture,
+      connect: (_s, _r, state) => {
+        status = state;
+        return pc;
+      },
+    },
     send,
     jest.fn(),
     notice,
   );
-  return { track, stream, capture, pc, send, notice, calls };
+  return {
+    track,
+    stream,
+    capture,
+    pc,
+    send,
+    notice,
+    calls,
+    state: (s: string) => status(s),
+  };
 }
 test('consent, busy, authenticated peer, duplicate invite and no camera upgrade', async () => {
   const { calls, capture, pc, send, track } = fixture();
@@ -87,6 +103,31 @@ test('timeout and mismatched acceptance do not open media', () => {
       expect.objectContaining({ kind: 'end' }),
     );
     expect(calls.current).toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('short disconnect preserves media and elapsed time, prolonged loss closes it', async () => {
+  jest.useFakeTimers();
+  try {
+    const { calls, state, track } = fixture();
+    calls.receive('a', invite);
+    calls.accept();
+    await Promise.resolve();
+    state('connected');
+    const start = calls.current?.started;
+    state('disconnected');
+    expect(calls.current?.phase).toBe('recovering');
+    jest.advanceTimersByTime(6000);
+    state('connected');
+    jest.advanceTimersByTime(10000);
+    expect(calls.current?.started).toBe(start);
+    expect(track.stop).not.toHaveBeenCalled();
+    state('disconnected');
+    jest.advanceTimersByTime(15000);
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(duration(83)).toBe('01:23');
   } finally {
     jest.useRealTimers();
   }

@@ -1,7 +1,12 @@
 import React from 'react';
 import {
   AppState,
-  Modal,
+  BackHandler,
+  DeviceEventEmitter,
+  PermissionsAndroid,
+  Platform,
+  Alert,
+  Keyboard,
   Pressable,
   StyleSheet,
   Text,
@@ -13,7 +18,7 @@ import {
   RTCPeerConnection,
   type MediaStream,
 } from 'react-native-webrtc';
-import { labels, useCalls, type Media } from './calls';
+import { useDuration, labels, useCalls, type Media } from './calls';
 import { themed } from './theme';
 import { call } from './runtime';
 import type { State } from './types';
@@ -67,7 +72,7 @@ export function useAndroidCalls(
   notice: (text: string) => void,
 ) {
   const room = state.session;
-  const session = !locked && room?.admitted ? room.session : undefined;
+  const session = room?.admitted ? room.session : undefined;
   const result = useCalls(
     media,
     async (peerId, signal) => {
@@ -77,32 +82,92 @@ export function useAndroidCalls(
     session,
     room?.members,
   );
-  const { calls } = result;
+  const { calls, view } = result;
+  const [pip, setPip] = React.useState(false);
   React.useEffect(() => {
-    const listener = AppState.addEventListener('change', s => {
-      if (s === 'background') calls.end();
-    });
+    const listener = DeviceEventEmitter.addListener(
+      'PyshPhone',
+      (raw: string) => {
+        const event = JSON.parse(raw);
+        if (typeof event.pip === 'boolean') {
+          setPip(event.pip);
+          return;
+        }
+        if (event.session === session && event.peer === calls.current?.peer)
+          calls.receive(event.peer, event.signal);
+      },
+    );
     return () => listener.remove();
-  }, [calls]);
-  const consumed = React.useRef<State['calls']>(undefined);
+  }, [calls, session]);
   React.useEffect(() => {
-    if (!state.calls || consumed.current === state.calls) return;
-    consumed.current = state.calls;
-    if (session && AppState.currentState === 'active')
-      for (const e of state.calls) {
-        if (room?.members?.some(m => m.id === e.peer && m.online && !m.noDM))
-          calls.receive(e.peer, e.signal);
-      }
-  }, [calls, state.calls, session, room?.members]);
-  return result;
+    if (locked || !session || AppState.currentState !== 'active') return;
+    for (const e of state.calls ?? []) {
+      if (!room?.members?.some(m => m.id === e.peer && m.online && !m.noDM))
+        continue;
+      calls.receive(e.peer, e.signal);
+      if (
+        e.answer &&
+        calls.current?.peer === e.peer &&
+        calls.current.id === e.signal.id
+      )
+        calls.accept();
+    }
+  }, [calls, locked, state.calls, session, room?.members]);
+  React.useEffect(() => {
+    if (!view || view.phase === 'incoming' || view.phase === 'outgoing') return;
+    const { id, peer, video, phase } = view;
+    call('phoneState', {
+      session,
+      id,
+      peerId: peer,
+      phase,
+      video,
+      media: !!view.local,
+    }).catch(() => {
+      if (calls.current?.id === id)
+        calls.end('Не удалось запустить фоновый звонок');
+    });
+  }, [calls, session, view]);
+  return { ...result, pip };
 }
 export function CallScreen({
   name,
+  pip,
   calls,
   view,
 }: ReturnType<typeof useAndroidCalls> & { name?: string }) {
   const { styles: s } = useStyles();
-  if (!view) return null;
+  const elapsed = useDuration(view?.started);
+  const [rear, setRear] = React.useState(false);
+  React.useEffect(() => {
+    setRear(false);
+    if (!view?.id) return;
+    Keyboard.dismiss();
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      calls.end();
+      return true;
+    });
+    return () => sub.remove();
+  }, [calls, view?.id]);
+  async function route(value: string) {
+    try {
+      if (
+        value === 'bluetooth' &&
+        Number(Platform.Version) >= 31 &&
+        (await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+        )) !== PermissionsAndroid.RESULTS.GRANTED
+      )
+        return;
+      await call('audioRoute', { route: value });
+    } catch {
+      Alert.alert(
+        'Аудиоустройство недоступно',
+        'Проверьте подключение гарнитуры.',
+      );
+    }
+  }
+  if (!view) return pip ? <View style={s.screen} /> : null;
   const { phase, video, local, remote, muted, hidden } = view;
   function button(label: string, action: () => void, danger = false) {
     return (
@@ -116,38 +181,65 @@ export function CallScreen({
     );
   }
   return (
-    <Modal onRequestClose={() => calls.end()}>
-      <View style={s.screen}>
-        <Text style={s.title} numberOfLines={1}>
-          {name}
-        </Text>
-        <Text style={s.status}>
-          {video ? 'Видеозвонок' : 'Аудиозвонок'} · {labels[phase]}
-        </Text>
-        <View style={s.stage}>
-          {video && remote && (
-            <RTCView
-              streamURL={remote.toURL()}
-              style={StyleSheet.absoluteFill}
-              objectFit="contain"
-            />
-          )}
-          {video && local && !hidden && (
-            <RTCView
-              streamURL={local.toURL()}
-              mirror
-              zOrder={1}
-              style={remote ? s.preview : StyleSheet.absoluteFill}
-              objectFit="cover"
-            />
-          )}
-          {!local && (
-            <Text style={s.status}>
-              При сворачивании приложения звонок завершится
-            </Text>
-          )}
-        </View>
+    <View style={[s.screen, pip && s.pip]}>
+      {!pip && (
+        <>
+          <Text style={s.title} numberOfLines={1}>
+            {name}
+          </Text>
+          <Text style={s.status}>
+            {video ? 'Видеозвонок' : 'Аудиозвонок'} · {labels[phase]}
+            {elapsed}
+          </Text>
+        </>
+      )}
+      <View style={s.stage}>
+        {video && remote && (
+          <RTCView
+            streamURL={remote.toURL()}
+            style={StyleSheet.absoluteFill}
+            objectFit="contain"
+          />
+        )}
+        {!pip && video && local && !hidden && (
+          <RTCView
+            streamURL={local.toURL()}
+            mirror={!rear}
+            zOrder={1}
+            style={remote ? s.preview : StyleSheet.absoluteFill}
+            objectFit="cover"
+          />
+        )}
+        {!local && (
+          <Text style={s.status}>
+            {phase === 'incoming'
+              ? 'Примите вызов, чтобы начать разговор'
+              : 'Ожидаем подключения…'}
+          </Text>
+        )}
+      </View>
+      {!pip && (
         <View style={s.controls}>
+          {local &&
+            button('Звук', () =>
+              Alert.alert(
+                'Вывод звука',
+                undefined,
+                [
+                  { text: 'Телефон', onPress: () => route('earpiece') },
+                  { text: 'Динамик', onPress: () => route('speaker') },
+                  { text: 'Bluetooth', onPress: () => route('bluetooth') },
+                ],
+                { cancelable: true },
+              ),
+            )}
+          {local &&
+            video &&
+            !hidden &&
+            button('Сменить камеру', () => {
+              local.getVideoTracks()[0]?._switchCamera();
+              setRear(!rear);
+            })}
           {phase === 'incoming' && button('Принять', () => calls.accept())}
           {local &&
             button(muted ? 'Вкл. микрофон' : 'Выкл. микрофон', () =>
@@ -164,13 +256,20 @@ export function CallScreen({
             true,
           )}
         </View>
-      </View>
-    </Modal>
+      )}
+    </View>
   );
 }
 const useStyles = themed(c =>
   StyleSheet.create({
-    screen: { flex: 1, paddingVertical: 36, backgroundColor: c.page, gap: 12 },
+    pip: { paddingVertical: 0 },
+    screen: {
+      ...StyleSheet.absoluteFill,
+      zIndex: 1000,
+      paddingVertical: 36,
+      backgroundColor: c.page,
+      gap: 12,
+    },
     title: {
       fontSize: 24,
       fontWeight: '700',

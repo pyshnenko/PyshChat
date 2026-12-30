@@ -50,6 +50,22 @@ for (const upgrade of [false, true]) {
       )
       .get();
   add.run('room', 'B:1', 'hello', 0, 0, null);
+  db.exec(sql('CREATE TABLE calls'));
+  const log = db.prepare(sql('INSERT OR REPLACE INTO calls'));
+  log.run('dm', 'call1', 'incoming');
+  log.run('dm', 'call1', 'finished');
+  log.run('other', 'call1', 'missed');
+  assert.deepEqual(
+    db
+      .prepare("SELECT data FROM calls WHERE room='dm'")
+      .all()
+      .map(row => row.data),
+    ['finished'],
+  );
+  assert.equal(
+    db.prepare("SELECT count(*) n FROM chat WHERE room='dm'").get().n,
+    0,
+  );
   db.exec(sql('CREATE TABLE extras'));
   const initExtras = db.prepare(sql('INSERT OR IGNORE INTO extras'));
   for (const room of ['room', 'dm']) {

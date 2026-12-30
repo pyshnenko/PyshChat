@@ -25,6 +25,7 @@ import { themed } from './theme';
 import type { Message, Session } from './types';
 
 type Props = {
+  dial?: (video: boolean) => void;
   found?: { row: number };
   locate: (value: undefined) => void;
   covered: boolean;
@@ -35,6 +36,7 @@ type Props = {
 };
 
 export function ChatThread({
+  dial,
   group,
   room: live,
   media,
@@ -357,6 +359,7 @@ export function ChatThread({
         <Text style={s.muted}>Загружаем сообщения…</Text>
       ) : (
         <ChatFeed
+          dial={dial}
           key={room === live ? 'latest' : String(before)}
           older={
             room.more &&
