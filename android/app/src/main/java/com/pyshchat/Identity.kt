@@ -7,14 +7,15 @@ import java.security.cert.X509Certificate
 import java.net.Socket
 import javax.net.ssl.*
 
-class Identity : X509ExtendedKeyManager(), X509TrustManager {
-    private val alias = "pysh-tls-v2"
+class Identity(private val web:Boolean=false) : X509ExtendedKeyManager(), X509TrustManager {
+    private val alias = if(web) "pysh-web-v1" else "pysh-tls-v2"
     private val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     init {
         if (!store.containsAlias(alias)) {
             KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply {
                 initialize(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
                     // Conscrypt signs the already hashed TLS transcript via NONEwithECDSA.
+                    .setCertificateSubject(javax.security.auth.x500.X500Principal("CN=Pysh Chat"))
                     .setDigests(KeyProperties.DIGEST_NONE, "SHA-256", "SHA-384", "SHA-512").build())
                 generateKeyPair()
             }

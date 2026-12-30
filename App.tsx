@@ -587,10 +587,12 @@ function Chat() {
                         </>
                       ) : (
                         <>
+                          <Text style={s.text}>{state.info}</Text>
+                          <Text style={s.label}>Для приложения Android</Text>
                           <Text style={s.text}>
-                            {state.info} Выберите адрес общей сети для QR. Для
-                            постоянной связи подтвердите «Запомнить устройство»
-                            при приёме заявки.
+                            Выберите адрес для QR. Не вводите его в браузере.
+                            Для постоянной связи подтвердите «Запомнить
+                            устройство» при приёме заявки.
                           </Text>
                           {state.addresses?.map(host => (
                             <Button
@@ -618,7 +620,8 @@ function Chat() {
                             {room.webPort ? (
                               <>
                                 <Text style={s.text}>
-                                  Откройте на компьютере в той же сети:
+                                  Для компьютера · откройте ссылку целиком,
+                                  включая https:// и порт:
                                 </Text>
                                 {state.addresses?.map(host => (
                                   <Text selectable key={host} style={s.label}>

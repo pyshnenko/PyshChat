@@ -6,7 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 
 fun JSONObject.key() = messageKey(getString("sender"), getString("messageId"))
-class History(context: Context) : SQLiteOpenHelper(context, "chat.db", null, 6) {
+class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(context, if(temporary)null else "chat.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE chat(room TEXT, k TEXT, data TEXT, seq INTEGER, hidden INTEGER DEFAULT 0, target TEXT, UNIQUE(room,k))")
         createSessionTable(db)

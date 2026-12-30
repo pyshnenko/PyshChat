@@ -17,6 +17,7 @@ type Admission = ReturnType<typeof profileFields> & {
   lastSeen: number;
   events?: boolean;
   browser?: boolean;
+  webDm?: boolean;
   attempt: string;
   name: string;
   code: string;
@@ -53,6 +54,7 @@ export class RoomServer {
       .filter(([, g]) => g.state === 'ok')
       .map(([peer, g]) => ({
         id: peer,
+        ...(g.webDm ? { webDm: true } : {}),
         ...(g.browser ? { browser: true } : {}),
         ...(g.endpoint ? { endpoint: peerRoute(g.endpoint, observed) } : {}),
         name: g.name,
@@ -216,6 +218,7 @@ export class RoomServer {
         // A room client may only retract its own message. Private chats have two participants.
         if (!direct && m?.change) check(m.target?.startsWith(peer + ':'));
         if (!direct && observed && req.directPort) {
+          g.webDm = req.webDm === true;
           g.endpoint = endpoint({
             address: observed,
             port: req.directPort,

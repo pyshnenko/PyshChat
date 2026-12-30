@@ -20,6 +20,8 @@ class BrowserPeer(val socket:Socket) {
     val attempt=UUID.randomUUID().toString()
     val transferring=AtomicBoolean()
     var name=""
+    val cursors=ConcurrentHashMap<String,Long>()
+    val signals=ArrayBlockingQueue<JSONObject>(32)
     var after=0L
     var read=0L
     @Volatile var admitted=false
@@ -28,6 +30,12 @@ class BrowserPeer(val socket:Socket) {
 }
 
 class BrowserHost(private val room:Room):Closeable {
+    val identity=Identity(true)
+    fun online(id:String)=peers.values.any { it.id==id && it.admitted && !it.socket.isClosed }
+    fun signal(from:BrowserPeer,to:String,signal:JSONObject){
+        require(to!=from.id && signal.toString().length<=12000)
+        peers.values.find { it.id==to && it.admitted }?.signals?.offer(JSONObject().put("from",from.id).put("data",signal))
+    }
     private val pool=ThreadPoolExecutor(0,32,20,TimeUnit.SECONDS,SynchronousQueue())
     private val sockets=ConcurrentHashMap.newKeySet<Socket>()
     private val peers=ConcurrentHashMap<String,BrowserPeer>()
@@ -35,7 +43,7 @@ class BrowserHost(private val room:Room):Closeable {
     private val listener:SSLServerSocket
     val port get()=listener.localPort
     init {
-        val factory=room.identity.tls.serverSocketFactory
+        val factory=identity.tls.serverSocketFactory
         listener=(try{factory.createServerSocket(48574)}catch(_:BindException){factory.createServerSocket(0)}) as SSLServerSocket
         listener.enabledProtocols=listener.supportedProtocols.filter { it=="TLSv1.2" || it=="TLSv1.3" }.toTypedArray()
         pool.execute {
@@ -79,7 +87,7 @@ class BrowserHost(private val room:Room):Closeable {
         require(h["host"]==host && "transfer-encoding" !in h)
         val route=lines.first().removeSuffix(" HTTP/1.1")
         fun respond(type:String,size:Long,status:String="200 OK"){
-            out.writeBytes("HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: $size\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' wss://$host; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'\r\n\r\n")
+            out.writeBytes("HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: $size\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'self'; img-src 'self' data:; connect-src 'self' wss://$host; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'\r\n\r\n")
         }
         val asset=when(route){
             "GET /" -> "index.html" to "text/html; charset=utf-8"
@@ -121,11 +129,12 @@ class BrowserHost(private val room:Room):Closeable {
                     "POST /upload" -> {
                         val size=requireNotNull(h["content-length"]).toLong()
                         require(size in 1..LIMIT)
-                        room.browserUpload(peer,URLDecoder.decode(requireNotNull(h["x-name"]),"UTF-8"),size,input)
+                        room.browserUpload(peer,h["x-chat"].orEmpty(),h["x-reply"].orEmpty(),URLDecoder.decode(h["x-forwarded"].orEmpty(),"UTF-8"),URLDecoder.decode(requireNotNull(h["x-name"]),"UTF-8"),size,input)
                         respond("text/plain",0)
                     }
                     "POST /download" -> {
-                        val file=room.browserFile(peer,requireNotNull(h["x-key"]))
+                        val file=runCatching { room.browserFile(peer,h["x-chat"].orEmpty(),requireNotNull(h["x-key"])) }.getOrNull()
+                        if(file==null){respond("text/plain",0,"403 Forbidden");out.flush();return}
                         file.inputStream().use { src ->
                             respond("application/octet-stream",file.length())
                             val buf=ByteArray(65536)

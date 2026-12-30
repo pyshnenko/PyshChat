@@ -54,6 +54,7 @@ export type Route =
   | 'offline'
   | 'checking'
   | 'direct'
+  | 'webRelay'
   | 'relay'
   | 'fileRelay'
   | 'keyChanged';
@@ -61,6 +62,8 @@ export function routeLabel(route?: Route) {
   switch (route) {
     case 'offline':
       return 'Не в сети';
+    case 'webRelay':
+      return 'Через сервер · владелец видит переписку';
     case 'relay':
       return 'Напрямую недоступно · через сервер';
     case 'fileRelay':

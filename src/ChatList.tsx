@@ -19,10 +19,7 @@ export function ChatList({
 }) {
   const { styles: s } = useStyles();
   const peers = room.members.filter(
-    m =>
-      !m.browser &&
-      m.id !== room.deviceId &&
-      (m.online || room.dialogs?.[m.id]),
+    m => m.id !== room.deviceId && (m.online || room.dialogs?.[m.id]),
   );
   return (
     <ScrollView contentContainerStyle={s.stack}>
@@ -58,6 +55,8 @@ export function ChatList({
         const dialog = room.dialogs?.[m.id];
         const state = !m.online
           ? 'Не в сети'
+          : m.browser
+          ? 'Браузер · В сети'
           : !m.endpoint
           ? 'Нужно обновить приложение'
           : m.id === room.ownerId
@@ -69,7 +68,7 @@ export function ChatList({
             style={s.row}
             accessibilityRole="button"
             accessibilityLabel={'Личный чат: ' + m.name}
-            disabled={!dialog && (!m.online || !m.endpoint)}
+            disabled={!dialog && (!m.online || (!m.endpoint && !m.browser))}
             onPress={() => open(m.id)}
           >
             <Avatar name={m.name} photo={m.photo} />

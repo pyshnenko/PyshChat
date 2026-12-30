@@ -146,6 +146,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
   const input = useRef<TextInput>(null);
   const batch = room.messages?.filter(m => picked.includes(m.key)) ?? [];
   const selected = room.messages?.find(m => m.key === key);
+  const browserPeer = group.members.some(m => m.id === peerId && m.browser);
   const writers =
     live.typing
       ?.map(id => group.members.find(m => m.id === id)?.name)
@@ -187,7 +188,10 @@ export function ChatThread({ group, room: live, media, run }: Props) {
   const editing = !!reference && context?.edit;
   const peers = group.members.filter(
     m =>
-      m.id !== group.deviceId && m.id !== room.peerId && m.online && m.endpoint,
+      m.id !== group.deviceId &&
+      m.id !== room.peerId &&
+      m.online &&
+      (m.endpoint || m.browser),
   );
   const close = () => {
     select('');
@@ -203,7 +207,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
     close();
     const items = batch.length ? batch : [m];
     const all = items.every(
-      item => item.mine || group.hosting || !!room.peerId,
+      item => item.mine || (!browserPeer && (group.hosting || !!room.peerId)),
     );
     async function erase(change: string) {
       for (const item of items)
@@ -296,7 +300,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
               {live.pinned.text}
             </Text>
           </Pressable>
-          {group.hosting || peerId ? (
+          {!browserPeer && (group.hosting || peerId) ? (
             <Pressable
               style={s.cancel}
               accessibilityLabel="Открепить"
@@ -538,7 +542,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
                       close();
                       toggle(selected);
                     })}
-                    {group.hosting || peerId
+                    {!browserPeer && (group.hosting || peerId)
                       ? option(
                           live.pinned?.key === selected.key
                             ? 'Открепить'

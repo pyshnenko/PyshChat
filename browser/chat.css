@@ -1,0 +1,237 @@
+.live {
+  grid-template-columns: 320px 1fr;
+}
+.live aside {
+  padding: 24px 14px 12px;
+  gap: 18px;
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+.live header {
+  padding: 0 10px;
+}
+nav {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+h3 {
+  margin: 12px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 1.3px;
+  text-transform: uppercase;
+}
+.contact,
+.account,
+.bar,
+.context {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  background: var(--panel);
+  color: inherit;
+  padding: 12px;
+  min-width: 0;
+}
+.contact:hover,
+.selected,
+dialog button:hover {
+  background: var(--mine);
+}
+.avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 44px;
+  width: 44px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on);
+  font-size: 19px;
+  font-weight: bold;
+}
+.avatar img {
+  border-radius: 50%;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.avatar i {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  background: #14bc89;
+  border: 2px solid var(--panel);
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+}
+.contact span:nth-child(2),
+.bar div,
+.context div {
+  flex: 1;
+  min-width: 0;
+}
+.contact b,
+.account b,
+.bar b,
+.context b,
+.contact span span,
+.context span,
+.bar div span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.contact span span,
+.context span,
+.bar div span {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+em {
+  background: var(--accent);
+  color: var(--on);
+  border-radius: 16px;
+  padding: 2px 8px;
+  font-style: normal;
+}
+.account,
+.context {
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+}
+.account button,
+.context button,
+.bar button {
+  width: auto;
+  padding: 8px 12px;
+  color: var(--accent);
+  background: var(--bg);
+}
+.bar {
+  border-bottom: 1px solid var(--line);
+  padding: 14px 22px;
+}
+.back {
+  display: none;
+}
+article {
+  cursor: pointer;
+  min-width: 130px;
+  flex-shrink: 0;
+  max-width: min(86%, 600px);
+}
+article.flash {
+  outline: 2px solid var(--accent);
+}
+article .dots {
+  float: right;
+  width: auto;
+  padding: 4px 2px 6px 12px;
+  color: var(--muted);
+  background: none;
+  font-size: 11px;
+}
+.quote {
+  display: block;
+  text-align: left;
+  padding: 7px 10px;
+  background: var(--bg);
+  color: var(--ink);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+.file {
+  display: block;
+  overflow-wrap: anywhere;
+  margin: 6px 0;
+}
+.votes {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.votes button {
+  padding: 5px;
+  width: auto;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 14px;
+}
+.votes button[aria-pressed='true'] {
+  outline: 1px solid var(--accent);
+}
+.shade {
+  position: fixed;
+  inset: 0;
+  background: #06132766;
+  display: grid;
+  place-items: center;
+  z-index: 2;
+}
+dialog {
+  position: static;
+  background: var(--panel);
+  border: none;
+  padding: 12px;
+  border-radius: 19px;
+  color: inherit;
+  width: min(330px, 94vw);
+  max-height: 88dvh;
+  overflow: auto;
+  box-shadow: 0 14px 54px #00172940;
+}
+dialog button {
+  text-align: left;
+  padding: 12px;
+  color: inherit;
+  background: none;
+}
+dialog .votes {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+dialog .votes button {
+  font-size: 20px;
+}
+.danger {
+  color: #e95353;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (max-width: 720px) {
+  .live {
+    display: flex;
+  }
+  .live aside,
+  .live #chat {
+    width: 100%;
+  }
+  .live:not(.show-list) aside,
+  .show-list #chat {
+    display: none;
+  }
+  .bar {
+    padding: 9px;
+  }
+  .back {
+    display: block;
+  }
+  .bar div span {
+    white-space: normal;
+  }
+  #compose {
+    padding: 9px;
+    gap: 6px;
+  }
+}
