@@ -25,13 +25,24 @@ import { themed } from './theme';
 import type { Message, Session } from './types';
 
 type Props = {
+  found?: { row: number };
+  locate: (value: undefined) => void;
+  covered: boolean;
   group: Session;
   room: Session;
   media: () => void;
   run: (action: string, data?: object) => Promise<boolean>;
 };
 
-export function ChatThread({ group, room: live, media, run }: Props) {
+export function ChatThread({
+  group,
+  room: live,
+  media,
+  run,
+  found,
+  locate,
+  covered,
+}: Props) {
   const [pages, setPages] = useState<number[]>([]);
   const before = pages.at(-1);
   const [target, setTarget] = useState<number>();
@@ -69,6 +80,13 @@ export function ChatThread({ group, room: live, media, run }: Props) {
   const sending = useRef(false);
   const lastPulse = useRef(0);
   const [picked, pick] = useState<string[]>([]);
+  useEffect(() => {
+    if (!found) return;
+    setTarget(found.row);
+    pick([]);
+    setPages([found.row + 1]);
+    locate(undefined);
+  }, [found, locate]);
   useEffect(() => {
     let active = true;
     call('draft', { session, peerId })
@@ -190,6 +208,9 @@ export function ChatThread({ group, room: live, media, run }: Props) {
     m =>
       m.id !== group.deviceId &&
       m.id !== room.peerId &&
+      group.roomDM !== false &&
+      !m.noDM &&
+      (!m.browser || group.hosting || !!m.spki) &&
       m.online &&
       (m.endpoint || m.browser),
   );
@@ -354,7 +375,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
           toggle={toggle}
           reply={m => compose(m, false)}
           react={react}
-          covered={!!selected}
+          covered={covered || !!selected}
           room={room}
           light={c.light}
           run={run}
@@ -418,8 +439,15 @@ export function ChatThread({ group, room: live, media, run }: Props) {
           </Pressable>
         </View>
       ) : null}
+      {group.fileLimit !== undefined && group.fileLimit < 2 ** 31 && (
+        <Text style={s.muted}>
+          {group.fileLimit
+            ? 'Вложения до ' + group.fileLimit / 1048576 + ' МиБ'
+            : 'Вложения отключены владельцем'}
+        </Text>
+      )}
       <View style={s.row}>
-        {!editing ? (
+        {!editing && group.fileLimit !== 0 ? (
           <IconButton
             icon="attach"
             onPress={async () => {
@@ -440,7 +468,7 @@ export function ChatThread({ group, room: live, media, run }: Props) {
           value={editing ? revision : draft}
           onChangeText={editing ? revise : write}
         />
-        {!editing && !draft.trim() ? (
+        {!editing && group.fileLimit !== 0 && !draft.trim() ? (
           <VoiceButton
             peerId={peerId}
             replyTo={reference?.key}

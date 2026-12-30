@@ -63,22 +63,24 @@ class Archive(private val app:Context, private val history:History, private val 
             else -> error("Unknown filter")
         }
         val needle=p.optString("query").trim().take(200).lowercase()
-        val args=arrayOf(room,p.optLong("before",Long.MAX_VALUE).toString(),needle)
+        val scope=if(room.isEmpty())"" else "c.room=? AND "
+        val args=listOfNotNull(room.takeIf { it.isNotEmpty() },p.optLong("before",Long.MAX_VALUE).toString(),needle).toTypedArray()
         val rows=JSONArray()
-        val sql="SELECT c.rowid,c.seq,c.data,a.path FROM chat c JOIN archive a ON a.room=c.room AND a.k=c.k "+
-            "WHERE c.room=? AND c.hidden=0 AND c.rowid<? AND instr(a.body,?)>0"+filter+" ORDER BY c.rowid DESC LIMIT 51"
+        val sql="SELECT c.rowid,c.seq,c.data,a.path,c.room FROM chat c JOIN archive a ON a.room=c.room AND a.k=c.k "+
+            "WHERE "+scope+"c.hidden=0 AND c.rowid<? AND instr(a.body,?)>0"+filter+" ORDER BY c.rowid DESC LIMIT 51"
         db.rawQuery(sql,args).use { cursor ->
             while(rows.length()<50 && cursor.moveToNext()) {
+                val source=cursor.getString(4)
                 val m=JSONObject(cursor.getString(2))
                 m.put("row",cursor.getLong(0)).put("seq",cursor.getLong(1)).put("key",m.key())
-                    .put("mine",m.getString("sender")==self).put("archive",room)
+                    .put("mine",m.getString("sender")==self).put("archive",source)
                 if(!cursor.isNull(3)) {
                     val path=cursor.getString(3)
                     val f=file(path)
                     m.put("ready",f.isFile).put("bytes",parts(path).sumOf { it.length() })
                     if(f.isFile)m.put("uri",Uri.fromFile(f).toString())
                 }
-                if(m.has("replyTo"))history.visible(room,m.getString("replyTo"))?.let {
+                if(m.has("replyTo"))history.visible(source,m.getString("replyTo"))?.let {
                     m.put("quote",JSONObject().put("name",it.getString("name")).put("text",it.optString("caption",it.getString("text")).take(160)))
                 }
                 rows.put(m)
@@ -122,7 +124,7 @@ class Archive(private val app:Context, private val history:History, private val 
     }
 
     fun retention(days:Int) {
-        require(days in listOf(0,7,30,90))
+        require(days in listOf(0,1,7,30,90))
         prefs.edit().putInt("days",days).apply()
     }
     fun expire() {
@@ -138,10 +140,21 @@ class Archive(private val app:Context, private val history:History, private val 
         val erase=p.optBoolean("erase")
         require(room.isNotEmpty() || (!erase && key.isEmpty()))
         if(erase)check(history.queued(room)==0L)
-        val sql="SELECT a.path FROM archive a JOIN chat c ON c.room=a.room AND c.k=a.k "+
+        val category=p.optString("category")
+        require(category in listOf("","photo","video","docs"))
+        val sql="SELECT a.path,a.kind,c.data FROM archive a JOIN chat c ON c.room=a.room AND c.k=a.k "+
             "WHERE a.path IS NOT NULL AND c.seq>0 AND (?='' OR a.room=?) AND (?='' OR a.k=?)"
         db.rawQuery(sql,arrayOf(room,room,key,key)).use {
             while(it.moveToNext()) {
+                if(category.isNotEmpty()){
+                    val ext=JSONObject(it.getString(2)).getString("text").substringAfterLast('.',"").lowercase()
+                    val type=when {
+                        it.getString(1)=="docs" -> "docs"
+                        ext in setOf("mp4","mov","m4v","mkv","webm","3gp","avi") -> "video"
+                        else -> "photo"
+                    }
+                    if(type!=category)continue
+                }
                 val files=parts(it.getString(0))
                 if(!eligibleForCleanup(files.take(2),cutoff))continue
                 files.forEach { f -> if(f.exists())check(f.delete()) }

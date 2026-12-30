@@ -63,7 +63,7 @@ export function routeLabel(route?: Route) {
     case 'offline':
       return 'Не в сети';
     case 'webRelay':
-      return 'Через сервер · владелец видит переписку';
+      return 'Через сервер · сквозное шифрование';
     case 'relay':
       return 'Напрямую недоступно · через сервер';
     case 'fileRelay':

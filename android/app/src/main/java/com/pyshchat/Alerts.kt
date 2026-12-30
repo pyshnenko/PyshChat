@@ -20,10 +20,10 @@ class Alerts(private val app:Context, private val decide:(JSONObject)->Unit) {
     fun settings()=JSONObject().put("sound",defaultSound).put("vibrate",vibrate)
         .put("private",privateMode).put("enabled",manager.areNotificationsEnabled())
 
-    @Synchronized fun configure(room:Room,p:JSONObject) {
+    @Synchronized fun configure(room:Room?,p:JSONObject) {
         val option=p.getString("option")
         val enabled=p.getBoolean("value")
-        val key=if(option=="muted")room.channel(p.optString("peerId")).notificationKey
+        val key=if(option=="muted")checkNotNull(room).channel(p.optString("peerId")).notificationKey
             else option.also { require(it in listOf("sound","vibrate","private")) }
         prefs.edit().putBoolean(key,enabled).apply()
         if(option=="muted" && enabled) {
@@ -150,10 +150,11 @@ class Alerts(private val app:Context, private val decide:(JSONObject)->Unit) {
                 val position=p.getLong("position")
                 if(!chat.unreadMessage(p.getString("key"),position) || position<=(messages[peer]?.optLong("position") ?: 0))return
                 val count=chat.unread().first
+                val preview=if(app.chatOptions().optBoolean("preview",true))p.getString("preview") else "Новое сообщение"
                 val title=if(peer.isEmpty())p.getString("name")+" · "+chat.title else chat.title
                 b.setCategory(Notification.CATEGORY_MESSAGE).setNumber(count)
-                    .setContentTitle(title).setContentText(p.getString("preview"))
-                    .setStyle(Notification.BigTextStyle().bigText(p.getString("preview")))
+                    .setContentTitle(title).setContentText(preview)
+                    .setStyle(Notification.BigTextStyle().bigText(preview))
                     .addAction(action("reply","Ответить",p,tag))
                 if(count>1)b.setSubText("Новых: "+count)
                 if(p.has("photo"))runCatching {

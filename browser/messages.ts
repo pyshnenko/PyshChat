@@ -1,5 +1,6 @@
 import { message, type Message } from '../src/protocol';
 export type Member = {
+  spki?: string;
   id: string;
   name: string;
   online: boolean;

@@ -99,6 +99,8 @@ function control(kind: string, session: string, raw: unknown) {
         id: fingerprint(data.ownerId),
         name: string(data.ownerName, 40),
         ...(direct ? {} : ownProfile),
+        ...(data.showPhoto === false ? { photo: undefined } : {}),
+        ...(data.noDM === true ? { noDM: true } : {}),
         received: latest,
         read: Math.min(latest, integer(data.read ?? 0)),
         online: true,
@@ -107,11 +109,17 @@ function control(kind: string, session: string, raw: unknown) {
       return {
         ...decision,
         room: {
+          roomDM: data.roomDM !== false,
+          fileLimit: data.fileLimit,
           title: string(data.title, 40),
-          members: server.roster(fingerprint(data.peer), [
-            owner,
-            ...server.members(Date.now(), observed),
-          ]),
+          members: server.roster(
+            fingerprint(data.peer),
+            [owner, ...server.members(Date.now(), observed)].map(member =>
+              data.roomDM === false || member.noDM
+                ? { ...member, endpoint: undefined, webDm: undefined }
+                : member,
+            ),
+          ),
           wake: data.wake === true,
         },
       };

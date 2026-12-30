@@ -164,6 +164,29 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 else channel().open(p.getString("key"))
             val result=JSONObject()
             when(action) {
+                "options" -> result.put("options",app.chatOptions()).put("alerts",alerts.settings())
+                "saveOptions" -> {
+                    check(room==null && !SessionService.restoring)
+                    val previous=app.chatOptions()
+                    val key=p.getString("key")
+                    require(key in listOf("mode","font","wall","preview","receipts","photo","dm","lock","allowDM","fileMB"))
+                    previous.put(key,p.get("value"))
+                    check(app.getSharedPreferences("preferences",0).edit().putString("options",previous.toString()).commit())
+                    if(key=="lock"){
+                        val screen=activity
+                        screen.runOnUiThread {
+                            val secure=android.view.WindowManager.LayoutParams.FLAG_SECURE
+                            if(previous.getBoolean(key))screen.window.addFlags(secure) else screen.window.clearFlags(secure)
+                        }
+                    }
+                    if(key=="preview" && !previous.getBoolean(key))alerts.clear()
+                    result.put("options",previous)
+                }
+                "authenticate" -> {
+                    val screen=activity
+                    screen.runOnUiThread { authenticate(screen,promise) }
+                    return
+                }
                 "ready" -> {
                     SessionService.bridge=this
                     expireFiles()
@@ -198,7 +221,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "retry" -> room?.wake()
                 "readChanged" -> room?.readChanged(p.getString("session"),p.getLong("position"))
                 "alert" -> alerts.show(p)
-                "configureAlerts" -> alerts.configure(checkNotNull(room),p)
+                "configureAlerts" -> alerts.configure(room,p)
                 "systemAlerts" -> activity.startActivity(if(android.os.Build.VERSION.SDK_INT>=26)
                     Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,app.packageName)
                     else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+app.packageName)))
@@ -260,6 +283,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     }
                     var selected=p.optString("selected")
                     if(room!=null) {
+                        if(p.optBoolean("poll"))result.put("calls",room.drainCalls())
                         result.put("alerts",alerts.settings())
                         val dest=MainActivity.destination.get()
                         if(p.optBoolean("poll") && dest!=null && room.admitted && dest.first==room.attempt &&
@@ -356,6 +380,10 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "disconnect" -> room!!.disconnect(p.getString("id"))
                 "copy" -> app.getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("Pysh Chat",p.getString("text")))
+                "callSignal" -> {
+                    check(room!=null && room.attempt==p.getString("session"))
+                    channel().sendCall(p.getJSONObject("signal"))
+                }
                 "typing" -> channel().setTyping(p.getBoolean("active"))
                 "draft" -> {
                     val chat=channel()

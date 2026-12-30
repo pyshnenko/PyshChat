@@ -91,6 +91,8 @@ function parseRoom(raw: unknown) {
   const room = record(raw);
   check(Array.isArray(room.members) && room.members.length <= 49);
   return {
+    roomDM: room.roomDM !== false,
+    fileLimit: integer(room.fileLimit ?? 2 ** 31, 0, 2 ** 31),
     wake: room.wake === true,
     title: string(room.title, 40),
     members: room.members.map(value => {
@@ -102,6 +104,10 @@ function parseRoom(raw: unknown) {
       );
       return {
         id: fingerprint(member.id),
+        ...(member.noDM === true ? { noDM: true } : {}),
+        ...(member.browser === true && member.spki
+          ? { spki: string(member.spki, 124) }
+          : {}),
         ...(member.browser === true ? { browser: true } : {}),
         ...(member.endpoint ? { endpoint: endpoint(member.endpoint) } : {}),
         name: string(member.name, 40),

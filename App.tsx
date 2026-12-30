@@ -1,3 +1,5 @@
+import { CallScreen, useAndroidCalls } from './src/CallScreen';
+import { Preferences, Settings, useOptions } from './src/Settings';
 import { Archive } from './src/Archive';
 import { UpdatePanel } from './src/UpdatePanel';
 import { Lobby, NewRoom } from './src/Lobby';
@@ -96,6 +98,8 @@ function Request({
   );
 }
 function Chat() {
+  const [settings, configure] = useState(false);
+  const { options, locked } = useOptions();
   const compactLobby = useWindowDimensions().height < 660;
   const [state, set] = useState<State>({});
   const [saved, setSaved] = useState<Profile>();
@@ -110,6 +114,7 @@ function Chat() {
   }
   const [title, setTitle] = useState('Рабочая группа');
   const [address, setAddress] = useState('');
+  const [found, locate] = useState<{ session: string; row: number }>();
   const [archive, setArchive] = useState<
     false | true | { archive: string; title: string; showMedia?: boolean }
   >(false);
@@ -230,6 +235,9 @@ function Chat() {
     }
   }
   const room = state.session;
+  const phone = useAndroidCalls(state, locked, text =>
+    ToastAndroid.show(text, ToastAndroid.LONG),
+  );
   const { styles: s, colors } = useStyles();
 
   const active =
@@ -393,14 +401,30 @@ function Chat() {
   ));
   return (
     <View style={s.viewport}>
+      <CallScreen
+        {...phone}
+        name={room?.members?.find(m => m.id === phone.view?.peer)?.name}
+      />
+      {settings && (
+        <Settings trusted={trusted} close={() => configure(false)} />
+      )}
       {archive ? (
         <Archive
           initial={archive === true ? undefined : archive}
+          jump={
+            archive !== true && active && archive.archive === active.archive
+              ? row => {
+                  setArchive(false);
+                  toggle(false);
+                  locate({ session: active.session, row });
+                }
+              : undefined
+          }
           close={() => setArchive(false)}
         />
       ) : null}
       <StatusBar barStyle={light ? 'dark-content' : 'light-content'} />
-      {inChat ? (
+      {inChat && options.wall ? (
         <Image
           accessible={false}
           fadeDuration={0}
@@ -417,6 +441,25 @@ function Chat() {
         <SafeAreaView style={[s.page, lobby && s.lobbyPage]}>
           {room ? (
             <RoomHeader
+              dial={
+                inChat &&
+                privatePeer?.online &&
+                !privatePeer.noDM &&
+                active?.admitted
+                  ? video => phone.calls.dial(privatePeer.id, video)
+                  : undefined
+              }
+              search={
+                inChat && active?.archive
+                  ? () => {
+                      Keyboard.dismiss();
+                      setArchive({
+                        archive: active.archive!,
+                        title: active.title,
+                      });
+                    }
+                  : undefined
+              }
               list={room.admitted && selected === null}
               peer={
                 room.admitted && selected
@@ -562,9 +605,21 @@ function Chat() {
                         </>
                       ) : details === 'info' ? (
                         <>
+                          {active?.securityCode && (
+                            <View style={s.stack}>
+                              <Text style={s.brand}>Код безопасности</Text>
+                              <Text selectable style={s.text}>
+                                {active.securityCode}
+                              </Text>
+                              <Text style={s.text}>
+                                Сравните код лично с собеседником. Если коды
+                                отличаются, не отправляйте сообщения.
+                              </Text>
+                            </View>
+                          )}
                           {(active ?? room).archive ? (
                             <Button
-                              label="История · Медиа, документы и ссылки"
+                              label="Поиск · Медиа, документы и ссылки"
                               onPress={() =>
                                 setArchive({
                                   archive: (active ?? room).archive!,
@@ -643,7 +698,7 @@ function Chat() {
                               </>
                             ) : (
                               <Text style={s.text}>
-                                Общий чат и файлы без установки на компьютер.
+                                Чат в браузере без установки на компьютер.
                                 Только для этой комнаты.
                               </Text>
                             )}
@@ -700,6 +755,13 @@ function Chat() {
                           ) : null}
                           <ChatThread
                             key={active.session}
+                            found={
+                              found?.session === active.session
+                                ? found
+                                : undefined
+                            }
+                            locate={locate}
+                            covered={!!archive}
                             room={active}
                             group={room}
                             run={channel}
@@ -865,6 +927,7 @@ function Chat() {
               ) : (
                 <>
                   <Lobby
+                    settings={() => configure(true)}
                     history={compactLobby ? () => setArchive(true) : undefined}
                     profile={{ name, login, photo }}
                     state={state}
@@ -884,10 +947,7 @@ function Chat() {
                       />
                     </View>
                   ) : null}
-                  <UpdatePanel compact={compactLobby} />
-                  {trusted?.length ? (
-                    <View style={s.stack}>{trusted}</View>
-                  ) : null}
+                  {!settings && <UpdatePanel compact={compactLobby} />}
                 </>
               )}
             </ScrollView>
@@ -900,7 +960,9 @@ function Chat() {
 export default function App() {
   return (
     <SafeAreaProvider>
-      <Chat />
+      <Preferences>
+        <Chat />
+      </Preferences>
     </SafeAreaProvider>
   );
 }

@@ -19,7 +19,11 @@ export function ChatList({
 }) {
   const { styles: s } = useStyles();
   const peers = room.members.filter(
-    m => m.id !== room.deviceId && (m.online || room.dialogs?.[m.id]),
+    m =>
+      room.roomDM !== false &&
+      !m.noDM &&
+      m.id !== room.deviceId &&
+      (m.online || room.dialogs?.[m.id]),
   );
   return (
     <ScrollView contentContainerStyle={s.stack}>
@@ -47,13 +51,17 @@ export function ChatList({
       <Text style={s.label}>ЛИЧНЫЕ ЧАТЫ</Text>
       {!peers.length ? (
         <Text style={s.preview}>
-          Когда к комнате подключатся участники, здесь можно будет написать им
-          лично.
+          {room.roomDM === false
+            ? 'Личные чаты отключены'
+            : 'Нет доступных собеседников'}
         </Text>
       ) : null}
       {peers.map(m => {
         const dialog = room.dialogs?.[m.id];
-        const state = !m.online
+        const incompatible = m.browser && !room.hosting && !m.spki;
+        const state = incompatible
+          ? 'Обновите приложение владельца'
+          : !m.online
           ? 'Не в сети'
           : m.browser
           ? 'Браузер · В сети'
@@ -68,7 +76,10 @@ export function ChatList({
             style={s.row}
             accessibilityRole="button"
             accessibilityLabel={'Личный чат: ' + m.name}
-            disabled={!dialog && (!m.online || (!m.endpoint && !m.browser))}
+            disabled={
+              incompatible ||
+              (!dialog && (!m.online || (!m.endpoint && !m.browser)))
+            }
             onPress={() => open(m.id)}
           >
             <Avatar name={m.name} photo={m.photo} />

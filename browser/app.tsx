@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { reactions, type Message } from '../src/protocol';
+import { matches, filters, type Filter } from '../src/search';
+import { identity, session, type Session } from './sealed';
+import { useCalls } from '../src/calls';
+import { media, CallScreen } from './CallScreen';
 import { Direct } from './rtc';
 import {
   key,
@@ -13,6 +17,7 @@ import {
 } from './messages';
 
 type Packet = {
+  fileLimit?: number;
   v: number;
   state: string;
   code?: string;
@@ -24,7 +29,7 @@ type Packet = {
   messages: Item[];
   more: boolean;
   error?: string;
-  signal?: { from: string; data: Parameters<Direct['accept']>[1] };
+  signal?: { from: string; data: { box: string; call?: { box?: string } } };
 };
 type Action = Pick<
   Message,
@@ -44,7 +49,82 @@ function Avatar({ user }: { user: Member }) {
     </span>
   );
 }
+function Search({
+  messages,
+  close,
+  go,
+}: {
+  messages: Item[];
+  close: () => void;
+  go: (id: string) => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [query, search] = useState(''),
+    [kind, filter] = useState<Filter>('all');
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  const rows = messages.filter(m => matches(m, kind, query)).reverse();
+  return (
+    <dialog
+      ref={ref}
+      className="search"
+      aria-label="Поиск по чату"
+      onCancel={close}
+    >
+      <div className="search-head">
+        <input
+          type="search"
+          aria-label="Поиск по сообщениям"
+          placeholder="Текст, подпись или имя файла"
+          autoFocus
+          maxLength={200}
+          value={query}
+          onChange={e => search(e.target.value)}
+        />
+        <button onClick={close} aria-label="Закрыть">
+          ✕
+        </button>
+      </div>
+      <div className="filters">
+        {(Object.keys(filters) as Filter[]).map(k => (
+          <button key={k} aria-pressed={kind === k} onClick={() => filter(k)}>
+            {filters[k]}
+          </button>
+        ))}
+      </div>
+      <small>
+        {rows.length ? 'Найдено: ' + rows.length : 'Ничего не найдено'} · В этом
+        сеансе
+      </small>
+      <div className="results">
+        {rows.map(m => (
+          <button
+            key={key(m)}
+            onClick={() => {
+              ref.current?.close();
+              close();
+              go(key(m));
+            }}
+          >
+            <small>
+              {m.name} ·{' '}
+              {m.sentAt ? new Date(m.sentAt).toLocaleString('ru') : ''}
+            </small>
+            <span>
+              {m.text}
+              {m.caption ? ' · ' + m.caption : ''}
+            </span>
+          </button>
+        ))}
+      </div>
+    </dialog>
+  );
+}
 function Chat() {
+  const [searching, setSearching] = useState(false);
   const [name, setName] = useState(''),
     [status, setStatus] = useState(''),
     [title, setTitle] = useState(''),
@@ -52,6 +132,13 @@ function Chat() {
   const [connected, setConnected] = useState(false),
     [busy, setBusy] = useState(false),
     [notice, setNotice] = useState('');
+  const sessions = useRef(new Map<string, Session>());
+  function privateSession(id: string) {
+    const channel = sessions.current.get(id);
+    if (!channel) throw Error('Нет ключа собеседника');
+    return channel;
+  }
+  const maxFile = useRef(2 ** 31);
   const [members, setMembers] = useState<Member[]>([]),
     [threads, setThreads] = useState<Threads>({});
   const [chat, select] = useState(''),
@@ -73,6 +160,23 @@ function Chat() {
     input = useRef<HTMLInputElement>(null),
     flight = useRef<AbortController | null>(null);
   const timer = useRef(0);
+  const phone = useCalls(
+    media,
+    async (id, value) => {
+      const ws = socket.current;
+      const payload =
+        id === owner.current
+          ? value
+          : {
+              box: await privateSession(id).pack(value, 'call:' + self.current),
+            };
+      if (ws !== socket.current) throw Error('Disconnected');
+      wire({ chat: id, call: payload });
+    },
+    show,
+    title || undefined,
+    members,
+  );
   const active = !!title;
   const group: Member = { id: '', name: title, online: true };
   const chats = [group, ...members];
@@ -91,7 +195,7 @@ function Chat() {
     ? 'Напрямую · WebRTC'
     : routes[chat] === 'connecting'
     ? 'Проверяем прямую связь…'
-    : 'Через сервер · владелец видит переписку';
+    : 'Сквозное шифрование · через сервер';
   function show(text: string) {
     clearTimeout(timer.current);
     setNotice(text);
@@ -107,6 +211,7 @@ function Chat() {
     rtc.current?.close();
     rtc.current = null;
     flight.current?.abort();
+    sessions.current.clear();
     token.current = '';
     self.current = '';
     current.current = '';
@@ -132,6 +237,7 @@ function Chat() {
     );
   }
   function open(id: string) {
+    setSearching(false);
     current.current = id;
     select(id);
     follow.current = true;
@@ -177,12 +283,29 @@ function Chat() {
     setConnected(true);
     follow.current = true;
     let poll: number;
-    ws.onopen = () => ws.send(JSON.stringify({ name: name.trim() }));
+    const pair = identity();
+    const unavailable = new Set<string>();
+    ws.onopen = () =>
+      pair
+        .then(local => {
+          if (socket.current === ws)
+            ws.send(JSON.stringify({ name: name.trim(), spki: local.spki }));
+        })
+        .catch(() => ws.close());
+    let queue = Promise.resolve();
+    ws.onmessage = e => {
+      queue = queue
+        .then(() => processPacket(e))
+        .catch(() => {
+          if (socket.current === ws)
+            leave('Не удалось проверить защищённый канал. Войдите снова.');
+        });
+    };
     ws.onclose = () => {
       clearTimeout(poll);
       if (socket.current === ws) leave('Соединение закрыто. Войдите снова.');
     };
-    ws.onmessage = e => {
+    const processPacket = async (e: MessageEvent) => {
       if (socket.current !== ws) return;
       clearTimeout(poll);
       const data: Packet = JSON.parse(e.data);
@@ -192,6 +315,7 @@ function Chat() {
         setStatus('Ожидание решения');
         setCode(data.code!);
       } else if (data.state === 'ok') {
+        maxFile.current = data.fileLimit ?? 2 ** 31;
         if (data.token) {
           token.current = data.token;
           self.current = data.self!;
@@ -199,19 +323,55 @@ function Chat() {
           rtc.current = new Direct(
             self.current,
             id => roster.current.find(m => m.id === id && m.online),
-            (id, signal) => wire({ chat: id, signal }),
+            (id, signal) => {
+              privateSession(id)
+                .pack(signal, 'rtc:' + self.current)
+                .then(box => {
+                  if (socket.current === ws)
+                    wire({ chat: id, signal: { box } });
+                })
+                .catch(() => ws.close());
+            },
             (id, value) => setRoutes(old => ({ ...old, [id]: value })),
-            item => receive([item]),
+            item => {
+              if (!item.size || item.size <= maxFile.current) receive([item]);
+            },
           );
         }
-        const next = data.members.map(m => ({
-          ...m,
-          photo:
-            m.photo ||
-            (m.hasPhoto
-              ? roster.current.find(x => x.id === m.id)?.photo
-              : undefined),
-        }));
+        const local = await pair;
+        if (socket.current !== ws) return;
+        for (const member of data.members) {
+          if (member.id === owner.current || !member.online) continue;
+          const old = sessions.current.get(member.id);
+          if (old && old.spki !== member.spki) {
+            rtc.current?.close(member.id);
+            unavailable.add(member.id);
+            show('Ключ собеседника изменился. Войдите заново и сверьте код.');
+          }
+          if (unavailable.has(member.id)) continue;
+          if (!old) {
+            const channel = await session(local, self.current, member).catch(
+              () => undefined,
+            );
+            if (!channel) {
+              unavailable.add(member.id);
+              show('Не удалось проверить ключ участника');
+              continue;
+            }
+            if (socket.current !== ws) return;
+            sessions.current.set(member.id, channel);
+          }
+        }
+        const next = data.members
+          .filter(m => !unavailable.has(m.id))
+          .map(m => ({
+            ...m,
+            photo:
+              m.photo ||
+              (m.hasPhoto
+                ? roster.current.find(x => x.id === m.id)?.photo
+                : undefined),
+          }));
         for (const old of roster.current)
           if (old.browser && !next.some(x => x.id === old.id && x.online))
             rtc.current?.close(old.id);
@@ -219,9 +379,41 @@ function Chat() {
         setMembers(next);
         setTitle(data.title);
         setCode('');
-        if (data.signal)
-          void rtc.current?.accept(data.signal.from, data.signal.data);
-        if (data.messages.length) receive(data.messages);
+        if (data.signal && !unavailable.has(data.signal.from)) {
+          const { from, data: signal } = data.signal;
+          if (signal.call) {
+            const value =
+              from === owner.current
+                ? signal.call
+                : await privateSession(from)
+                    .unpack(signal.call.box ?? '', 'call:' + from)
+                    .catch(() => null);
+            if (
+              socket.current === ws &&
+              next.some(m => m.id === from && m.online)
+            )
+              phone.calls.receive(from, value);
+          } else {
+            const decoded = await privateSession(from).unpack(
+              signal.box,
+              'rtc:' + from,
+            );
+            if (socket.current === ws) await rtc.current?.accept(from, decoded);
+          }
+        }
+        if (data.messages.length) {
+          const batch = await Promise.all(
+            data.messages
+              .filter(m => !unavailable.has(m.chat))
+              .map(m =>
+                m.chat && m.chat !== owner.current
+                  ? privateSession(m.chat).read(m, name.trim() + ' · Web')
+                  : m,
+              ),
+          );
+          if (socket.current !== ws) return;
+          receive(batch.filter((m): m is Item => !!m));
+        }
         if (data.error) show(data.error);
       } else return leave('Нет доступа');
       poll = window.setTimeout(
@@ -283,7 +475,21 @@ function Chat() {
       show('Дождитесь проверки прямой связи');
       return false;
     }
-    wire({ ...action, chat: to });
+    if (to && to !== owner.current) {
+      try {
+        const ws = socket.current;
+        const messageId = crypto.randomUUID();
+        const box = await privateSession(to).pack(
+          { ...action, messageId, sentAt: Date.now() },
+          'msg:' + self.current + ':' + messageId,
+        );
+        if (socket.current !== ws) return false;
+        wire({ chat: to, messageId, box });
+      } catch {
+        show('Нет защищённого соединения');
+        return false;
+      }
+    } else wire({ ...action, chat: to });
     return true;
   }
   async function fileBody(item: Item, controller: AbortController) {
@@ -301,6 +507,14 @@ function Chat() {
     });
     if (!response.ok) throw Error();
     const blob = await response.blob();
+    if (item.chat && item.chat !== owner.current)
+      return privateSession(item.chat).file(
+        blob,
+        key(item),
+        item.size!,
+        false,
+        controller.signal,
+      );
     if (blob.size !== item.size) throw Error();
     return blob;
   }
@@ -333,7 +547,7 @@ function Chat() {
       if (
         !file ||
         !file.size ||
-        file.size > 2 ** 31 ||
+        file.size > maxFile.current ||
         file.name.length > 200 ||
         controller.signal.aborted
       )
@@ -352,18 +566,43 @@ function Chat() {
           return;
       } else {
         if (routes[to] === 'connecting') throw Error();
+        const channel =
+          to && to !== owner.current ? privateSession(to) : undefined;
+        const messageId = crypto.randomUUID(),
+          id = self.current + ':' + messageId;
+        const encrypted = channel
+          ? await channel.file(file, id, file.size, true, controller.signal)
+          : file;
+        if (encrypted.size > 2 ** 31) throw Error();
+        const box = channel
+          ? await channel.pack(
+              {
+                messageId,
+                text: file.name,
+                sentAt: Date.now(),
+                size: file.size,
+                replyTo,
+                forwardedFrom: item?.forwardedFrom ?? item?.name,
+              },
+              'msg:' + id,
+            )
+          : undefined;
         const response = await fetch('/upload', {
           method: 'POST',
           headers: {
             'x-session': token.current,
             'x-chat': to,
-            'x-reply': replyTo ?? '',
-            'x-forwarded': encodeURIComponent(
-              item?.forwardedFrom ?? item?.name ?? '',
-            ),
-            'x-name': encodeURIComponent(file.name),
+            ...(box
+              ? { 'x-box': box, 'x-id': messageId, 'x-name': 'sealed' }
+              : {
+                  'x-reply': replyTo ?? '',
+                  'x-forwarded': encodeURIComponent(
+                    item?.forwardedFrom ?? item?.name ?? '',
+                  ),
+                  'x-name': encodeURIComponent(file.name),
+                }),
           },
-          body: file,
+          body: encrypted,
           signal: controller.signal,
         });
         if (!response.ok) throw Error();
@@ -400,6 +639,10 @@ function Chat() {
   }
   return (
     <main className={active ? 'live ' + (mobileList ? 'show-list' : '') : ''}>
+      <CallScreen
+        {...phone}
+        name={members.find(m => m.id === phone.view?.peer)?.name}
+      />
       <aside>
         <header>
           <svg
@@ -528,7 +771,62 @@ function Chat() {
             <div>
               <b>{selected?.name ?? 'Участник вышел'}</b>
               <span>{route}</span>
+              {chat && sessions.current.has(chat) && (
+                <button
+                  title="Проверить код"
+                  onClick={() =>
+                    alert(
+                      'Сравните этот код лично с собеседником. Если коды отличаются, не отправляйте сообщения.\n' +
+                        privateSession(chat).code,
+                    )
+                  }
+                >
+                  🔒 {privateSession(chat).code}
+                </button>
+              )}
             </div>
+            {chat && selected?.online && (
+              <>
+                <button
+                  aria-label="Аудиозвонок"
+                  title="Аудиозвонок"
+                  onClick={() => phone.calls.dial(chat, false)}
+                >
+                  ☎
+                </button>
+                <button
+                  aria-label="Видеозвонок"
+                  title="Видеозвонок"
+                  onClick={() => phone.calls.dial(chat, true)}
+                >
+                  <svg
+                    width="20"
+                    height="16"
+                    viewBox="0 0 20 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                  >
+                    <rect x="1" y="2" width="12" height="12" rx="3" />
+                    <path d="M13 6l6-3v10l-6-3Z" />
+                  </svg>
+                </button>
+              </>
+            )}
+            <button
+              aria-label="Поиск по чату"
+              onClick={() => setSearching(true)}
+            >
+              Поиск
+            </button>
+            {searching && (
+              <Search
+                key={chat}
+                messages={messages}
+                close={() => setSearching(false)}
+                go={jump}
+              />
+            )}
           </div>
           <div
             id="messages"
@@ -673,11 +971,12 @@ function Chat() {
               }
             }}
           >
-            <label className="icon">
+            <label className="icon" hidden={maxFile.current === 0}>
               ＋
               <input
                 type="file"
                 disabled={
+                  maxFile.current === 0 ||
                   busy ||
                   !selected?.online ||
                   !!context?.edit ||
@@ -686,6 +985,15 @@ function Chat() {
                 aria-label="Прикрепить файл"
                 onChange={e => {
                   const file = e.target.files?.[0];
+                  if (file && file.size > maxFile.current) {
+                    show(
+                      maxFile.current
+                        ? 'Лимит комнаты: ' + maxFile.current / 1048576 + ' МиБ'
+                        : 'Вложения отключены владельцем',
+                    );
+                    e.target.value = '';
+                    return;
+                  }
                   if (file) void transfer(chat, file);
                   e.target.value = '';
                 }}
@@ -738,15 +1046,6 @@ function Chat() {
                                 await new Promise(r => setTimeout(r, 250));
                             }
                             if (!socket.current) return;
-                            if (
-                              x.id &&
-                              x.id !== owner.current &&
-                              !rtc.current?.ready(x.id) &&
-                              !confirm(
-                                'Через сервер: владелец комнаты увидит сообщение. Переслать?',
-                              )
-                            )
-                              return;
                             if (chosen.version)
                               return transfer(x.id, undefined, chosen, true);
                             if (

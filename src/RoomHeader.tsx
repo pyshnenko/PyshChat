@@ -15,6 +15,8 @@ import Svg, { Path } from 'react-native-svg';
 import type { Session } from './types';
 
 type Props = {
+  dial?: (video: boolean) => void;
+  search?: () => void;
   list: boolean;
   peer?: string;
   route?: string;
@@ -58,6 +60,8 @@ function Action({
   );
 }
 export function RoomHeader({
+  dial,
+  search,
   list,
   peer,
   route,
@@ -105,6 +109,26 @@ export function RoomHeader({
           </Text>
         ) : null}
       </Pressable>
+      {dial && (
+        <Action
+          label="Позвонить"
+          path="M4 3h4l2 5-3 2c1 3 4 6 7 7l2-3 5 2v4c0 1-1 2-3 2C10 21 3 14 2 6c0-2 1-3 2-3Z"
+          press={() =>
+            Alert.alert('Позвонить', peer, [
+              { text: 'Аудиозвонок', onPress: () => dial(false) },
+              { text: 'Видеозвонок', onPress: () => dial(true) },
+              { text: 'Отмена', style: 'cancel' },
+            ])
+          }
+        />
+      )}
+      {search && (
+        <Action
+          label="Поиск по чату"
+          press={search}
+          path="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"
+        />
+      )}
       {room.admitted ? (
         <Action
           label="Уведомления"
@@ -187,6 +211,7 @@ export function RoomInfo({
             </Text>
             {m.login ? <Text style={s.detail}>@{m.login}</Text> : null}
             <Text style={s.detail}>
+              {m.browser ? 'Браузер · ' : ''}
               {m.id === room.ownerId ? 'Владелец · ' : ''}
               {m.id === room.deviceId ||
               (m.online && (room.hosting || room.status === 'В сети'))
@@ -265,7 +290,7 @@ export function RoomInfo({
 }
 const useStyles = themed(c =>
   StyleSheet.create({
-    row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     dot: {
       position: 'absolute',
       top: 1,
@@ -277,8 +302,8 @@ const useStyles = themed(c =>
     },
     summary: { flex: 1, gap: 3, justifyContent: 'center', minHeight: 48 },
     action: {
-      width: 46,
-      height: 46,
+      width: 42,
+      height: 42,
       borderRadius: 23,
       alignItems: 'center',
       justifyContent: 'center',

@@ -1,3 +1,4 @@
+import { useOptions } from './Settings';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppState,
@@ -74,6 +75,7 @@ export function ChatFeed({
   run,
   menu,
 }: Props) {
+  const { options, locked } = useOptions();
   const theme = light ? day : night;
   const [playing, play] = useState('');
   const [viewer, show] = useState<Message>();
@@ -96,13 +98,14 @@ export function ChatFeed({
   const boundary = useRef(room.firstUnread);
   const update = useCallback(() => {
     const active =
+      !locked &&
       !covered &&
       !viewer &&
       focused.current &&
       AppState.currentState === 'active';
     readingChat(session, active && !historical);
     if (active && visible.current) markRead(session, visible.current);
-  }, [session, viewer, covered, historical]);
+  }, [session, viewer, covered, historical, locked]);
   useEffect(() => {
     update();
     const focus = AppState.addEventListener('focus', () => {
@@ -318,7 +321,7 @@ export function ChatFeed({
                 </Pressable>
               ) : null}
               {!kind && !(voice && m.ready) ? (
-                <Text style={theme.body}>
+                <Text style={[theme.body, { fontSize: options.font }]}>
                   {voice
                     ? 'Голосовое сообщение'
                     : media
@@ -363,7 +366,11 @@ export function ChatFeed({
                   ) : null}
                 </>
               ) : null}
-              {m.caption ? <Text style={theme.body}>{m.caption}</Text> : null}
+              {m.caption ? (
+                <Text style={[theme.body, { fontSize: options.font }]}>
+                  {m.caption}
+                </Text>
+              ) : null}
               {m.edited ? (
                 <Text style={[theme.muted, s.edited]}>изменено</Text>
               ) : null}
@@ -388,7 +395,7 @@ export function ChatFeed({
                         m.reactions?.[room.deviceId] === emoji && s.chosen,
                       ]}
                     >
-                      <Text style={theme.body}>
+                      <Text style={[theme.body, { fontSize: options.font }]}>
                         {emoji} {votes.filter(x => x === emoji).length}
                       </Text>
                     </Pressable>

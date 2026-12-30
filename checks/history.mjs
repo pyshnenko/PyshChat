@@ -153,7 +153,11 @@ for (const upgrade of [false, true]) {
   ].map(match => match[1].replace(/"\s*\+\s*"/g, '').replaceAll('"', ''));
   const page = (kind = '', needle = '', before = Number.MAX_SAFE_INTEGER) =>
     db
-      .prepare(statements[0].replace('+filter+', kind))
+      .prepare(
+        statements[0]
+          .replace('+scope+', 'c.room=? AND ')
+          .replace('+filter+', kind),
+      )
       .all('a', String(before), needle);
   const attach = (room, i, seq = i, hidden = 0) => {
     const key = 'b:' + i;
@@ -170,6 +174,19 @@ for (const upgrade of [false, true]) {
   for (let i = 1; i <= 126; i++) attach('a', i);
   attach('b', 127);
   attach('a', 128, 128, 1);
+  const globalPage = db.prepare(
+    statements[0].replace('+scope+', '').replace('+filter+', ''),
+  );
+  const globalRows = globalPage.all('99999', '');
+  assert.equal(globalRows[0].room, 'b');
+  assert.equal(globalRows[1].room, 'a');
+  assert.equal(globalRows.length, 51);
+  assert.equal(globalPage.all('99999', 'привет 100%').length, 1);
+  assert.equal(globalPage.all('99999', '%_').length, 0);
+  assert.equal(
+    globalPage.all(String(globalRows[49].rowid), '')[0].rowid,
+    globalRows[50].rowid,
+  );
   const first = page().slice(0, 50);
   attach('a', 129, 0);
   const second = page('', '', first.at(-1).rowid).slice(0, 50);

@@ -22,13 +22,7 @@ import { call } from './runtime';
 import { themed } from './theme';
 import type { Message, StorageInfo } from './types';
 
-const filters = {
-  all: 'Все',
-  media: 'Фото и видео',
-  docs: 'Документы',
-  links: 'Ссылки',
-};
-type Filter = keyof typeof filters;
+import { filters, type Filter } from './search';
 type Target = { archive: string; title: string; showMedia?: boolean };
 const warning =
   'Облачной копии нет. Возможно, скачать файлы повторно не получится. Копии в «Загрузках» останутся.';
@@ -64,15 +58,19 @@ function Choice({
 }
 
 export function Archive({
+  jump,
+  storageOnly = false,
   initial,
   close,
 }: {
+  jump?: (row: number) => void;
+  storageOnly?: boolean;
   initial?: Target;
   close: () => void;
 }) {
   const { styles: s, colors: c } = useStyles();
   const [chat, select] = useState(initial);
-  const [storage, manage] = useState(false);
+  const [storage, manage] = useState(storageOnly);
   const [info, setInfo] = useState<StorageInfo>();
   const [generation, refresh] = useState(0);
   const [busy, wait] = useState(false);
@@ -94,7 +92,7 @@ export function Archive({
   function back() {
     if (initial) close();
     else if (chat) select(undefined);
-    else if (storage) manage(false);
+    else if (storage && !storageOnly) manage(false);
     else close();
   }
   async function change(action: string, data: object) {
@@ -109,8 +107,16 @@ export function Archive({
       wait(false);
     }
   }
-  function clean(archive?: string, key?: string, erase = false) {
-    const title = erase
+  function clean(
+    archive?: string,
+    key?: string,
+    erase = false,
+    category = '',
+    categoryTitle = '',
+  ) {
+    const title = category
+      ? 'Удалить ' + categoryTitle.toLowerCase() + ' из всех чатов?'
+      : erase
       ? 'Удалить историю на этом устройстве?'
       : key
       ? 'Удалить локальный файл?'
@@ -127,7 +133,7 @@ export function Archive({
         {
           text: 'Удалить',
           style: 'destructive',
-          onPress: () => change('clean', { archive, key, erase }),
+          onPress: () => change('clean', { archive, key, erase, category }),
         },
       ],
     );
@@ -141,7 +147,7 @@ export function Archive({
       'Включить автоочистку?',
       'Файлы старше ' +
         days +
-        ' дней будут удалены сейчас и при следующих запусках вне сеанса. ' +
+        ' дн. будут удалены сейчас и при следующих запусках вне сеанса. ' +
         warning,
       [
         { text: 'Отмена', style: 'cancel' },
@@ -176,8 +182,12 @@ export function Archive({
             key={chat.archive + generation}
             archive={chat.archive}
             media={chat.showMedia}
+            jump={jump}
+            chats={info?.chats}
             remove={
-              canClean && !busy ? key => clean(chat.archive, key) : undefined
+              canClean && !busy && chat.archive
+                ? key => clean(chat.archive, key)
+                : undefined
             }
           />
         ) : error ? (
@@ -221,7 +231,7 @@ export function Archive({
                   <>
                     <Text style={s.title}>Автоочистка вложений</Text>
                     <View style={s.wrap}>
-                      {[0, 7, 30, 90].map(n => (
+                      {[0, 1, 7, 30, 90].map(n => (
                         <Choice
                           key={n}
                           label={n ? n + ' дн.' : 'Никогда'}
@@ -234,6 +244,24 @@ export function Archive({
                       По возрасту локальных файлов. Сообщения и очередь отправки
                       сохранятся.
                     </Text>
+                    {totals.total > 0 && (
+                      <View style={s.wrap}>
+                        {[
+                          ['photo', 'Фото'],
+                          ['video', 'Видео'],
+                          ['docs', 'Документы и аудио'],
+                        ].map(([key, label]) => (
+                          <Choice
+                            key={key}
+                            danger
+                            label={label}
+                            press={() =>
+                              clean(undefined, undefined, false, key, label)
+                            }
+                          />
+                        ))}
+                      </View>
+                    )}
                     {totals.total > 0 ? (
                       <Choice
                         danger
@@ -249,9 +277,13 @@ export function Archive({
                 )}
               </View>
             ) : (
-              <Text style={s.muted}>
-                Доступно без подключения · только на этом устройстве
-              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => select({ archive: '', title: 'Все чаты' })}
+                style={s.input}
+              >
+                <Text style={s.accent}>Поиск по всем чатам ›</Text>
+              </Pressable>
             )}
             {!info.chats.length ? (
               <Text style={s.title}>Пока нет сохранённых сообщений</Text>
@@ -316,11 +348,47 @@ export function Archive({
   );
 }
 
+function Preview({ item }: { item: Message }) {
+  const { styles: s } = useStyles();
+  const [uri, set] = useState<string>();
+  const video = mediaKind(item.text) === 'video';
+  useEffect(() => {
+    if (!video || !item.ready) return;
+    let active = true;
+    call('poster', { archive: item.archive, key: item.key })
+      .then(r => {
+        if (active) set(r.image);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [item.archive, item.key, item.ready, video]);
+  const source = video ? uri : item.uri;
+  return (
+    <View style={s.preview}>
+      {source && (
+        <Image
+          style={StyleSheet.absoluteFill}
+          source={{ uri: source }}
+          resizeMode="cover"
+        />
+      )}
+      {(!item.ready || video) && (
+        <Text style={s.badge}>{!item.ready ? 'Нет копии' : '▶'}</Text>
+      )}
+    </View>
+  );
+}
 function Timeline({
+  jump,
+  chats,
   media,
   archive,
   remove,
 }: {
+  jump?: (row: number) => void;
+  chats?: StorageInfo['chats'];
   archive: string;
   media?: boolean;
   remove?: (key: string) => void;
@@ -328,6 +396,8 @@ function Timeline({
   const { styles: s, colors: c } = useStyles();
   const [query, search] = useState('');
   const [kind, filter] = useState<Filter>(media ? 'media' : 'all');
+  const grid = kind === 'media';
+  const names = new Map(chats?.map(t => [t.archive, t.title]));
   const [viewer, show] = useState<Message>();
   const [rows, setRows] = useState<Message[]>([]);
   const [more, setMore] = useState(false);
@@ -370,23 +440,40 @@ function Timeline({
   }, [archive, before, kind, query, retry]);
   function open(m: Message) {
     if (mediaKind(m.text)) show(m);
-    else call('open', { archive, key: m.key }).catch(failure);
+    else call('open', { archive: m.archive, key: m.key }).catch(failure);
   }
   return (
     <>
-      <TextInput
-        style={s.input}
-        placeholder="Поиск по сообщениям"
-        placeholderTextColor={c.placeholder}
-        value={query}
-        maxLength={200}
-        onChangeText={v => {
-          cursor(undefined);
-          search(v);
-        }}
-      />
+      <View style={s.field}>
+        <TextInput
+          style={[s.input, s.fill]}
+          placeholder="Текст, подпись или имя файла"
+          accessibilityLabel="Поиск по сообщениям"
+          returnKeyType="search"
+          placeholderTextColor={c.placeholder}
+          value={query}
+          maxLength={200}
+          onChangeText={v => {
+            cursor(undefined);
+            search(v);
+          }}
+        />
+        {query.length > 0 && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Очистить поиск"
+            onPress={() => {
+              cursor(undefined);
+              search('');
+            }}
+          >
+            <Text style={s.clear}>×</Text>
+          </Pressable>
+        )}
+      </View>
       <View>
         <ScrollView
+          keyboardShouldPersistTaps="handled"
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={s.tabs}
@@ -394,7 +481,7 @@ function Timeline({
           {(Object.keys(filters) as Filter[]).map(k => (
             <Choice
               key={k}
-              label={filters[k]}
+              label={k === 'media' ? 'Медиа' : filters[k]}
               on={kind === k}
               press={() => {
                 if (kind !== k) {
@@ -407,11 +494,13 @@ function Timeline({
         </ScrollView>
       </View>
       <FlatList
+        key={grid ? 'grid' : 'list'}
+        numColumns={grid ? 3 : 1}
         ref={list}
         data={rows}
         style={s.fill}
         keyboardShouldPersistTaps="handled"
-        keyExtractor={m => m.key}
+        keyExtractor={m => m.archive + ':' + m.key}
         ListEmptyComponent={
           !busy && !error ? (
             <Text style={s.muted}>Ничего не найдено</Text>
@@ -431,6 +520,39 @@ function Timeline({
         }
         renderItem={({ item: m, index }) => {
           const date = dayLabel(m.sentAt);
+          const origin = !archive
+            ? names.get(m.archive ?? '') ?? 'Чат'
+            : undefined;
+          const go = jump && (
+            <Pressable accessibilityRole="button" onPress={() => jump(m.row)}>
+              <Text style={s.link}>{grid ? 'К чату →' : 'К сообщению →'}</Text>
+            </Pressable>
+          );
+          if (grid)
+            return (
+              <View style={s.tile}>
+                <Pressable
+                  disabled={!m.ready}
+                  accessibilityRole="button"
+                  accessibilityLabel={m.text}
+                  onPress={() => open(m)}
+                >
+                  <Preview item={m} />
+                </Pressable>
+                <Text numberOfLines={1} style={s.muted}>
+                  {origin ?? (m.mine ? 'Вы' : m.name)}
+                </Text>
+                <Text numberOfLines={1} style={s.muted}>
+                  {date}
+                </Text>
+                {go}
+                {remove && m.seq > 0 && m.bytes > 0 && (
+                  <Pressable onPress={() => remove(m.key)}>
+                    <Text style={s.danger}>Удалить</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
           const type = m.size ? mediaKind(m.text) : undefined;
           const urls = webLinks(m.text + ' ' + (m.caption ?? ''));
           return (
@@ -439,6 +561,11 @@ function Timeline({
                 <Text style={s.date}>{date}</Text>
               ) : null}
               <View style={[s.card, m.mine && s.mine]}>
+                {origin && (
+                  <Text style={s.title} numberOfLines={1}>
+                    {origin}
+                  </Text>
+                )}
                 <View style={s.line}>
                   <Text style={[s.accent, s.fill]} numberOfLines={1}>
                     {m.mine ? 'Вы' : m.name}
@@ -508,6 +635,7 @@ function Timeline({
                     ↗ {url}
                   </Text>
                 ))}
+                {go}
                 {remove && m.seq > 0 && m.bytes > 0 ? (
                   <Pressable
                     accessibilityRole="button"
@@ -532,6 +660,40 @@ function Timeline({
 
 const useStyles = themed(c =>
   StyleSheet.create({
+    field: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderRadius: 14,
+      backgroundColor: c.input,
+    },
+    clear: {
+      color: c.accent,
+      fontSize: 24,
+      paddingHorizontal: 14,
+      paddingVertical: 6,
+    },
+    tile: { width: '33.33%', padding: 3, gap: 3, marginBottom: 8 },
+    link: {
+      color: c.accent,
+      fontSize: 13,
+      fontWeight: '600',
+      paddingVertical: 7,
+    },
+    preview: {
+      aspectRatio: 1,
+      backgroundColor: c.input,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 10,
+      overflow: 'hidden',
+    },
+    badge: {
+      backgroundColor: '#081224bb',
+      color: 'white',
+      fontSize: 12,
+      padding: 5,
+      borderRadius: 6,
+    },
     page: { flex: 1, backgroundColor: c.page, paddingHorizontal: 16 },
     fill: { flex: 1 },
     header: {
@@ -543,11 +705,11 @@ const useStyles = themed(c =>
     heading: { flex: 1, color: c.text, fontSize: 20, fontWeight: '800' },
     arrow: { color: c.accent, fontSize: 28 },
     stack: { gap: 10, paddingBottom: 32 },
-    tabs: { gap: 7, paddingVertical: 12 },
+    tabs: { gap: 5, paddingVertical: 12 },
     wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     chip: {
       backgroundColor: c.action,
-      paddingHorizontal: 12,
+      paddingHorizontal: 9,
       paddingVertical: 10,
       borderRadius: 18,
     },
@@ -582,6 +744,7 @@ const useStyles = themed(c =>
     },
     entryBody: { gap: 5, paddingVertical: 6 },
     input: {
+      justifyContent: 'center',
       backgroundColor: c.input,
       color: c.text,
       borderRadius: 14,

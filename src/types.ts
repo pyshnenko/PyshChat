@@ -16,6 +16,8 @@ export type Guest = Partial<Profile> & {
 export type Member = Partial<Profile> & {
   browser?: boolean;
   hasPhoto?: boolean;
+  noDM?: boolean;
+  spki?: string;
   endpoint?: import('./direct').Endpoint;
   id: string;
   name: string;
@@ -57,6 +59,9 @@ export type Stats = {
   receivedBytes: number;
 };
 export type Session = {
+  securityCode?: string;
+  roomDM?: boolean;
+  fileLimit?: number;
   draft?: string;
   typing?: string[];
   pinned?: { key: string; text: string; row: number };
@@ -109,6 +114,7 @@ export type StorageInfo = {
   recoverable: boolean;
 };
 export type State = {
+  calls?: { peer: string; signal: unknown }[];
   draft?: string;
   storage?: StorageInfo;
   messages?: Message[];
@@ -122,6 +128,7 @@ export type State = {
   };
   recovery?: { title: string; hosting: boolean };
   battery?: number;
+  options?: Partial<import('./Settings').PreferencesData>;
   profile?: Profile;
   photo?: string;
   session?: Session;

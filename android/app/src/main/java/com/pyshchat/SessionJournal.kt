@@ -12,6 +12,10 @@ class SessionJournal(private val db: History, saved:JSONObject?) {
     private val downloads=data.optJSONObject("downloads") ?: JSONObject()
     private val peers=data.optJSONObject("peers") ?: JSONObject()
 
+    @Synchronized fun webKeys()=data.optJSONObject("webKeys")
+    @Synchronized fun webKeys(value:JSONObject){
+        if(!sealed)data.put("webKeys",value)
+    }
     @Synchronized fun save(room:Room) {
         if(sealed || !room.admitted) return
         data.put("session",room.attempt).put("device",room.identity.id).put("hosting",room.hosting)

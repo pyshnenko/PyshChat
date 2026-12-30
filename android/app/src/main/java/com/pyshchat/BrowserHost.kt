@@ -20,6 +20,7 @@ class BrowserPeer(val socket:Socket) {
     val attempt=UUID.randomUUID().toString()
     val transferring=AtomicBoolean()
     var name=""
+    var spki=""
     val cursors=ConcurrentHashMap<String,Long>()
     val signals=ArrayBlockingQueue<JSONObject>(32)
     var after=0L
@@ -32,8 +33,12 @@ class BrowserPeer(val socket:Socket) {
 class BrowserHost(private val room:Room):Closeable {
     val identity=Identity(true)
     fun online(id:String)=peers.values.any { it.id==id && it.admitted && !it.socket.isClosed }
+    fun call(from:String,to:String,payload:JSONObject){
+        require(from!=to && payload.toString().length<=24000)
+        peers.values.find { it.id==to && it.admitted }?.signals?.offer(JSONObject().put("from",from).put("data",JSONObject().put("call",payload)))
+    }
     fun signal(from:BrowserPeer,to:String,signal:JSONObject){
-        require(to!=from.id && signal.toString().length<=12000)
+        require(to!=from.id && signal.toString().length<=18000)
         peers.values.find { it.id==to && it.admitted }?.signals?.offer(JSONObject().put("from",from.id).put("data",signal))
     }
     private val pool=ThreadPoolExecutor(0,32,20,TimeUnit.SECONDS,SynchronousQueue())
@@ -128,8 +133,8 @@ class BrowserHost(private val room:Room):Closeable {
                 when(route){
                     "POST /upload" -> {
                         val size=requireNotNull(h["content-length"]).toLong()
-                        require(size in 1..LIMIT)
-                        room.browserUpload(peer,h["x-chat"].orEmpty(),h["x-reply"].orEmpty(),URLDecoder.decode(h["x-forwarded"].orEmpty(),"UTF-8"),URLDecoder.decode(requireNotNull(h["x-name"]),"UTF-8"),size,input)
+                        if(!room.permitsUpload(size,h["x-chat"].orEmpty())){respond("text/plain",0,"403 Forbidden");out.flush();return}
+                        room.browserUpload(peer,h["x-chat"].orEmpty(),h["x-box"],h["x-id"],h["x-reply"].orEmpty(),URLDecoder.decode(h["x-forwarded"].orEmpty(),"UTF-8"),URLDecoder.decode(requireNotNull(h["x-name"]),"UTF-8"),size,input)
                         respond("text/plain",0)
                     }
                     "POST /download" -> {
@@ -162,7 +167,7 @@ class BrowserHost(private val room:Room):Closeable {
             val length=input.readUnsignedByte()
             require(length in 128..254 && (frame==0x81 || length<254))
             val size=if(length==254)input.readUnsignedShort() else length-128
-            require(size<=20000)
+            require(size<=32000)
             val mask=ByteArray(4).also(input::readFully)
             val body=ByteArray(size).also(input::readFully)
             for(i in body.indices)body[i]=(body[i].toInt() xor mask[i%4].toInt()).toByte()

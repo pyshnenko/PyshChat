@@ -17,6 +17,8 @@ type Admission = ReturnType<typeof profileFields> & {
   lastSeen: number;
   events?: boolean;
   browser?: boolean;
+  noDM?: boolean;
+  spki?: string;
   webDm?: boolean;
   attempt: string;
   name: string;
@@ -54,6 +56,8 @@ export class RoomServer {
       .filter(([, g]) => g.state === 'ok')
       .map(([peer, g]) => ({
         id: peer,
+        ...(g.noDM ? { noDM: true } : {}),
+        ...(g.spki ? { spki: g.spki } : {}),
         ...(g.webDm ? { webDm: true } : {}),
         ...(g.browser ? { browser: true } : {}),
         ...(g.endpoint ? { endpoint: peerRoute(g.endpoint, observed) } : {}),
@@ -209,6 +213,13 @@ export class RoomServer {
         return { op: req.op, target };
       }
       case 'SYNC': {
+        if (!direct && req.spki !== undefined) {
+          const spki = string(req.spki, 124);
+          check(
+            /^[A-Za-z0-9+/]{122}==$/.test(spki) && (!g.spki || g.spki === spki),
+          );
+          g.spki = spki;
+        }
         const m =
           req.message === undefined
             ? undefined
@@ -218,7 +229,8 @@ export class RoomServer {
         // A room client may only retract its own message. Private chats have two participants.
         if (!direct && m?.change) check(m.target?.startsWith(peer + ':'));
         if (!direct && observed && req.directPort) {
-          g.webDm = req.webDm === true;
+          g.noDM = req.noDM === true;
+          g.webDm = !g.noDM && req.webDm === true;
           g.endpoint = endpoint({
             address: observed,
             port: req.directPort,

@@ -1,8 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import {
-  Alert,
   Animated,
-  Appearance,
   AppState,
   Easing,
   Pressable,
@@ -25,6 +23,8 @@ import { themed } from './theme';
 import type { Profile, State, Target } from './types';
 
 const paths = {
+  settings:
+    'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M11 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M11 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   history: 'M3 5v5h5M3.5 10a9 9 0 1 1 1.5 8M12 7v5l3 2',
   logo: 'M4 16l-1 2v-3Q1 14 1 12V7Q1 4 4 4H12Q15 4 15 7V12Q15 15 12 15H6L4 16M18 9h2q3 0 3 3v6q0 2-2 2v2l-3-2h-7q-2 0-2-2',
   moon: 'M21 15A10 10 0 0 1 9 3a10 10 0 1 0 12 12Z',
@@ -166,6 +166,7 @@ function Radar({ size }: { size: number }) {
   );
 }
 export function Lobby({
+  settings,
   history,
   profile,
   state,
@@ -176,6 +177,7 @@ export function Lobby({
   join,
   address,
 }: {
+  settings: () => void;
   profile: Profile;
   history?: () => void;
   state: State;
@@ -190,20 +192,6 @@ export function Lobby({
   const { width } = useWindowDimensions();
   const radar = Math.min(104, Math.max(94, width - 256));
   const scanning = state.info === 'Поиск комнат в локальной сети';
-  const chooseTheme = () =>
-    Alert.alert(
-      'Тема оформления',
-      undefined,
-      [
-        {
-          text: 'Системная',
-          onPress: () => Appearance.setColorScheme('unspecified'),
-        },
-        { text: 'Светлая', onPress: () => Appearance.setColorScheme('light') },
-        { text: 'Тёмная', onPress: () => Appearance.setColorScheme('dark') },
-      ],
-      { cancelable: true },
-    );
   return (
     <>
       <View style={s.top}>
@@ -222,10 +210,10 @@ export function Lobby({
         <Pressable
           style={s.action}
           accessibilityRole="button"
-          accessibilityLabel="Тема оформления"
-          onPress={chooseTheme}
+          accessibilityLabel="Настройки"
+          onPress={settings}
         >
-          <Icon name={c.light ? 'moon' : 'sun'} color={c.text} size={25} />
+          <Icon name="settings" color={c.text} size={25} />
         </Pressable>
       </View>
       <Pressable

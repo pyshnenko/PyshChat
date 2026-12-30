@@ -20,6 +20,7 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    if(chatOptions().optBoolean("lock"))window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
     capture(intent)
     super.onCreate(savedInstanceState)
   }

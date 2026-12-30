@@ -1,6 +1,6 @@
 {
   "name": "PyshChat",
-  "version": "0.1.11",
+  "version": "0.1.15",
   "private": true,
   "scripts": {
     "release:android": "node scripts/release.mjs",
@@ -8,6 +8,7 @@
     "ios": "react-native run-ios",
     "lint": "eslint src App.tsx address.ts index.js __tests__",
     "typecheck": "tsc --noEmit && tsc -p browser",
+    "test:sealed": "node checks/sealed.mjs",
     "test:history": "node --experimental-sqlite checks/history.mjs",
     "start": "react-native start",
     "test": "jest"
@@ -18,7 +19,8 @@
     "react-native": "0.86.0",
     "react-native-safe-area-context": "^5.5.2",
     "react-native-svg": "^15.16.2",
-    "react-native-video": "^6.20.0"
+    "react-native-video": "^6.20.0",
+    "react-native-webrtc": "155.0.2"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
