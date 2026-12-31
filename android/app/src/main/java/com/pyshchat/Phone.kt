@@ -34,6 +34,7 @@ class Phone(private val service:SessionService) {
     private var oldMode=0
     private var oldSpeaker=false
     private val recent=LinkedHashSet<String>()
+    val mediaActive get()=synchronized(this){current?.media==true}
     val videoActive get()=synchronized(this){current?.let { it.media && it.video }==true}
 
     init {

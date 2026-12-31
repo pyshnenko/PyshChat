@@ -27,6 +27,38 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     private val direct get() = parent != null
     private val dialogs = ConcurrentHashMap<String,Room>()
     private var relay:Relay?=null
+    private val mediaRelay = MediaRelay { peer -> member(peer)!=null }
+    @Volatile private var supportsMedia=false
+
+    private fun reserveMedia(peer:String,target:String,request:JSONObject,socket:java.net.Socket):JSONObject {
+        val result=JSONObject().put("id",request.optString("id").take(80))
+        runCatching {
+            check(hosting && !direct && roomDM && !stopped)
+            val port=mediaRelay.reserve(peer,target,request.getString("id"),request.getString("ufrag"),socket.inetAddress)
+            result.put("port",port).put("host",socket.localAddress.hostAddress)
+        }
+        return result
+    }
+
+    fun requestMedia(p:JSONObject,done:(JSONObject?)->Unit) {
+        val target=p.getString("peerId")
+        if(hosting || target==ownerId || !supportsMedia || member(target)==null){done(null);return}
+        workers.execute {
+            var response:JSONObject?=null
+            runCatching {
+                connect { link ->
+                    link.socket.soTimeout=2000
+                    link.send(frame(Op.TUNNEL).put("target",target).put("attempt",attempt).put("media",p))
+                    response=link.read()
+                }
+            }
+            done(response)
+        }
+    }
+
+    fun paceFile(bytes:Int=65536) {
+        if((parent ?: this).mediaRelay.busy() || SessionService.phone?.mediaActive==true) Thread.sleep(maxOf(1L,bytes*35L/65536L))
+    }
     private val inbound=ThreadPoolExecutor(0,16,30,TimeUnit.SECONDS,SynchronousQueue())
     @Volatile private var relayed=false
     @Volatile private var fileRelay=false
@@ -59,6 +91,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         closeBridges(peer)
         browser?.revoke(peer)
         relay?.revoke(peer)
+        mediaRelay.revoke(peer)
         notifyPeers()
         dialogs.remove(peer)?.let { it.alert("cancel"); it.close() }
     }
@@ -540,6 +573,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         old?.close()
     }
     fun browserClosed(peer:BrowserPeer){
+        mediaRelay.revoke(peer.id)
         if(!stopped){
             ask("browserClosed",JSONObject().put("peer",peer.id))
             disconnect(peer.id)
@@ -602,6 +636,9 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 scope.temporary -> { scope.calls.offer(now() to it); notifyPeers() }
             }
         }
+        input.optJSONObject("media")?.let {
+            result.put("media",reserveMedia(peer.id,target,it,peer.socket))
+        }
         val signal=input.optJSONObject("signal")
         if(signal!=null && roomDM)browser?.signal(peer,target,signal)
         allowed.optJSONObject("message")?.let { message ->
@@ -647,6 +684,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     val n=input.read(buffer,0,minOf(left,buffer.size.toLong()).toInt())
                     require(n>0)
                     sha.update(buffer,0,n)
+                    paceFile(n)
                     out.write(buffer,0,n)
                     left-=n
                 }
@@ -693,7 +731,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     private fun serveRequests(link: Link,peer:String) {
         var events=false
         var supportsEnd=false
-        if(!direct) link.send(JSONObject().put("roomId",roomId).put("hostId",identity.id).put("ownerId",ownerId))
+        if(!direct) link.send(JSONObject().put("mediaRelay",true).put("roomId",roomId).put("hostId",identity.id).put("ownerId",ownerId))
         while(!stopped) {
             val raw=link.read()
             if(raw.has("webPeer")){serveWebPair(link,peer,raw);continue}
@@ -706,6 +744,10 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 Op.TUNNEL -> {
                     val target=req.getString("target")
                     check(roomDM && member(peer)!=null && (if(target==identity.id)acceptDM else member(target)!=null))
+                    raw.optJSONObject("media")?.let {
+                        link.send(reserveMedia(peer,target,it,link.socket))
+                        return
+                    }
                     link.send(checkNotNull(relay).offer(peer,req.getString("target")))
                     notifyPeers()
                     return
@@ -756,6 +798,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     private fun file(m: JSONObject) = File(dir,attachmentName(local,m))
     private fun part(m: JSONObject) = File(file(m).path+".part")
     private fun block(f: File, pos: Long, size: Long) = RandomAccessFile(f,"r").use {
+        paceFile(minOf(BLOCK.toLong(),size-pos).toInt())
         it.seek(pos)
         ByteArray(minOf(BLOCK.toLong(),size-pos).toInt()).also(it::readFully)
     }
@@ -788,6 +831,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         val id = UUID.fromString(hello.getString("roomId")).toString()
         verifyPin(trust.getString("room:"+id,null),peer)
         require((roomId.isEmpty() || roomId==id) && hello.getString("hostId")==peer && hello.getString("ownerId")==peer)
+        supportsMedia=hello.optBoolean("mediaRelay")
         ownerId = peer
         roomId = id
         action(link)
@@ -1194,6 +1238,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         search?.stop()
         dialogs.values.forEach { it.close() }
         dialogs.clear()
+        mediaRelay.close()
         relay?.close()
         inbound.shutdownNow()
         hotspot.stop()

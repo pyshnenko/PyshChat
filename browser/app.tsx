@@ -17,6 +17,7 @@ import {
 } from './messages';
 
 type Packet = {
+  media?: { id: string; host: string; port: number };
   fileLimit?: number;
   v: number;
   state: string;
@@ -160,8 +161,26 @@ function Chat() {
     input = useRef<HTMLInputElement>(null),
     flight = useRef<AbortController | null>(null);
   const timer = useRef(0);
+  const allocation = useRef<{
+    id: string;
+    resolve: (a: { media?: Packet['media'] }) => void;
+  } | null>(null);
   const phone = useCalls(
-    media,
+    {
+      ...media,
+      allocate: (peer, id, ufrag) =>
+        new Promise(resolve => {
+          if (peer === owner.current) return resolve({});
+          allocation.current = { id, resolve };
+          wire({ chat: peer, media: { id, ufrag } });
+          window.setTimeout(() => {
+            if (allocation.current?.id === id) {
+              allocation.current = null;
+              resolve({});
+            }
+          }, 1800);
+        }),
+    },
     async (id, value) => {
       const ws = socket.current;
       const payload =
@@ -309,6 +328,10 @@ function Chat() {
       if (socket.current !== ws) return;
       clearTimeout(poll);
       const data: Packet = JSON.parse(e.data);
+      if (data.media && allocation.current?.id === data.media.id) {
+        allocation.current.resolve({ media: data.media });
+        allocation.current = null;
+      }
       if (data.v !== 1) return leave('Версия протокола не поддерживается.');
       if (data.state === 'denied') return leave('Заявка отклонена');
       if (data.state === 'pending') {

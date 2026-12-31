@@ -33,7 +33,17 @@ function checkServers() {
   return checking;
 }
 
-export function UpdatePanel({ compact = false }: { compact?: boolean }) {
+export function UpdatePanel(props: { compact?: boolean }) {
+  const { colors } = useStyles();
+  if (NativeModules.PyshChat.storeBuild)
+    return (
+      <Text style={{ color: colors.text }}>
+        Pysh Chat {NativeModules.PyshChat.appVersion} · RuStore
+      </Text>
+    );
+  return <DirectUpdates {...props} />;
+}
+function DirectUpdates({ compact = false }: { compact?: boolean }) {
   const { styles: s } = useStyles();
   const [version, setVersion] = useState('');
   const [status, setStatus] = useState('');

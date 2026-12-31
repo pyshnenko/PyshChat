@@ -1,7 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 
+import {
+  Monitor,
+  withRelay,
+  preferWifi,
+  type Quality,
+  type Level,
+  type Allocation,
+  type Report,
+} from './callQuality';
 type Kind = 'invite' | 'accept' | 'offer' | 'answer' | 'end' | 'busy';
-export type Signal = { id: string; kind: Kind; video: boolean; sdp?: string };
+export type Signal = {
+  id: string;
+  kind: Kind;
+  video: boolean;
+  sdp?: string;
+  generation?: number;
+  restart?: boolean;
+};
 type Stream = {
   getTracks(): { kind: string; enabled: boolean; stop(): void }[];
   release?: () => void;
@@ -9,11 +25,14 @@ type Stream = {
 type Description = { type: 'offer' | 'answer'; sdp: string };
 export type Peer = {
   close(): void;
-  describe(offer: boolean): Promise<void>;
+  describe(offer: boolean, restart?: boolean): Promise<void>;
+  stats?(): Promise<Report>;
+  adapt?(level: Level): Promise<void>;
   remote(description: Description): Promise<void>;
   local(): string | undefined;
 };
 export type Media<S extends Stream> = {
+  allocate?(peer: string, id: string, ufrag: string): Promise<Allocation>;
   capture(video: boolean): Promise<S>;
   connect(stream: S, remote: (s: S) => void, status: (s: string) => void): Peer;
 };
@@ -42,6 +61,8 @@ export const labels = {
 };
 type View<S> = {
   id: string;
+  quality?: Quality;
+  vpn?: boolean;
   started?: number;
   peer: string;
   video: boolean;
@@ -57,6 +78,14 @@ type Active<S> = View<S> & {
   pc?: Peer;
   pending?: string;
   processing?: boolean;
+  generation: number;
+  canRestart?: boolean;
+  negotiated?: boolean;
+  checking?: boolean;
+  nextProbe?: number;
+  relayPort?: number;
+  applied?: Level;
+  poll?: ReturnType<typeof setInterval>;
 };
 type Send = (peer: string, data: Signal) => Promise<void>;
 function release(stream: Stream) {
@@ -64,7 +93,7 @@ function release(stream: Stream) {
   else stream.getTracks().forEach(t => t.stop());
 }
 const failed =
-  'Нет прямой связи для звонка. Проверьте Wi-Fi и доступ к локальной сети через VPN.';
+  'Не удалось установить связь для звонка. Проверьте Wi-Fi и доступ к локальной сети через VPN.';
 export class Calls<S extends Stream> {
   current?: Active<S>;
   private readonly recent = new Set<string>();
@@ -85,7 +114,15 @@ export class Calls<S extends Stream> {
     }, ms);
   }
   private emit(c: Active<S>, kind: Kind, sdp?: string) {
-    this.send(c.peer, { id: c.id, video: c.video, kind, sdp }).catch(() => {
+    this.send(c.peer, {
+      id: c.id,
+      video: c.video,
+      kind,
+      sdp,
+      ...(sdp && this.media.allocate
+        ? { generation: c.generation, restart: true }
+        : {}),
+    }).catch(() => {
       if (this.current === c) this.end('Не удалось передать вызов', false);
     });
   }
@@ -94,6 +131,7 @@ export class Calls<S extends Stream> {
     if (!c) return;
     this.current = undefined;
     clearTimeout(this.timeout);
+    clearInterval(c.poll);
     c.pc?.close();
     if (c.local) release(c.local);
     this.render();
@@ -106,6 +144,7 @@ export class Calls<S extends Stream> {
       peer,
       video,
       caller,
+      generation: 0,
       phase: caller ? 'outgoing' : 'incoming',
     };
     this.current = c;
@@ -142,7 +181,7 @@ export class Calls<S extends Stream> {
   }
   receive(peer: string, value: unknown) {
     if (!value || typeof value !== 'object') return;
-    const { id, kind, video, sdp } = value as Signal;
+    const { id, kind, video, sdp, generation = 0, restart } = value as Signal;
     if (
       typeof id !== 'string' ||
       !/^[a-z0-9-]{8,64}$/.test(id) ||
@@ -172,12 +211,27 @@ export class Calls<S extends Stream> {
       return this.end('Собеседник занят', false);
     if (kind === 'accept' && c.phase === 'outgoing') return this.start(c);
     if (
-      c.phase !== 'connecting' ||
       kind !== (c.caller ? 'answer' : 'offer') ||
+      c.processing ||
       c.pending ||
-      c.processing
+      !Number.isSafeInteger(generation)
     )
       return;
+    if (c.negotiated) {
+      if (
+        c.caller ||
+        !c.canRestart ||
+        !c.started ||
+        generation !== c.generation + 1
+      )
+        return;
+      c.generation = generation;
+    } else if (
+      generation !== c.generation ||
+      (c.phase !== 'connecting' && !c.started)
+    )
+      return;
+    c.canRestart = restart === true;
     if (
       typeof sdp !== 'string' ||
       sdp.length > 16000 ||
@@ -185,6 +239,10 @@ export class Calls<S extends Stream> {
       (!video && /^m=video /m.test(sdp))
     )
       return this.end(failed);
+    c.relayPort =
+      Number(
+        /^a=candidate:pyshbackup 1 udp \d+ \S+ (\d+) typ relay/m.exec(sdp)?.[1],
+      ) || undefined;
     c.pending = sdp;
     this.apply(c);
   }
@@ -207,6 +265,7 @@ export class Calls<S extends Stream> {
           if (this.current !== c) return;
           if (state === 'connected') {
             clearTimeout(this.timeout);
+            if (!c.started) this.observe(c);
             c.started ??= Date.now();
             c.phase = 'live';
             this.update(c);
@@ -215,6 +274,7 @@ export class Calls<S extends Stream> {
             c.phase = 'recovering';
             this.update(c);
             this.limit(c, 15000, failed);
+            this.probe(c);
           }
         },
       );
@@ -229,6 +289,45 @@ export class Calls<S extends Stream> {
         );
     }
   }
+  private probe(c: Active<S>) {
+    if (!c.caller || !c.canRestart || !c.pc || !c.negotiated || c.processing)
+      return;
+    c.generation++;
+    c.negotiated = false;
+    c.nextProbe = Date.now() + 45000;
+    this.describe(c, c.pc).catch(() => {
+      if (this.current === c) this.end(failed);
+    });
+  }
+  private observe(c: Active<S>) {
+    const pc = c.pc;
+    if (!pc?.stats) return;
+    const monitor = new Monitor();
+    c.nextProbe = Date.now() + 45000;
+    const read = async () => {
+      if (c.checking || this.current !== c) return;
+      c.checking = true;
+      try {
+        const stats = await pc.stats!();
+        if (this.current !== c) return;
+        const q = monitor.sample(stats, c.relayPort);
+        if (!q) return;
+        c.quality = q;
+        this.update(c);
+        if (q.relay && Date.now() >= (c.nextProbe ?? 0)) this.probe(c);
+        if (c.video && pc.adapt && q.level !== c.applied) {
+          await pc.adapt(q.level);
+          c.applied = q.level;
+        }
+      } catch {
+        /* Stats and optional encoder controls must not end a call. */
+      } finally {
+        c.checking = false;
+      }
+    };
+    c.poll = setInterval(read, 2000);
+    read();
+  }
   private async apply(c: Active<S>) {
     if (!c.pc || !c.pending || c.processing) return;
     c.processing = true;
@@ -238,18 +337,49 @@ export class Calls<S extends Stream> {
         sdp: c.pending,
       });
       if (!c.caller && this.current === c) await this.describe(c, c.pc);
+      c.negotiated = true;
+      c.pending = undefined;
+      c.processing = false;
     } catch {
       if (this.current === c) this.end(failed);
     }
   }
   private async describe(c: Active<S>, pc: Peer) {
-    await pc.describe(c.caller);
+    await pc.describe(c.caller, c.generation > 0);
     // Gather local ICE candidates before signalling, without STUN or TURN.
     for (let i = 0; i < 60 && this.current === c; i++) {
       const sdp = pc.local();
-      if (sdp) {
+      // After an ICE restart the previous "complete" may still be visible
+      // until the new gathering event arrives.
+      if (sdp && (!c.generation || /^a=candidate:/m.test(sdp) || i === 59)) {
         if (sdp.length > 16000) throw Error('SDP');
-        this.emit(c, c.caller ? 'offer' : 'answer', sdp);
+        const ufrag = /^a=ice-ufrag:(\S+)/m.exec(sdp)?.[1];
+        let outgoing = sdp;
+        if (ufrag && this.media.allocate) {
+          const id = c.id + '-' + c.generation;
+          let timeout: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const result = await Promise.race([
+              this.media.allocate(c.peer, id, ufrag),
+              new Promise<Allocation>(resolve => {
+                timeout = setTimeout(() => resolve({}), 2000);
+              }),
+            ]);
+            c.vpn = result.vpn;
+            outgoing = withRelay(preferWifi(sdp, result.wifi), result.media);
+            this.update(c);
+          } catch {
+            /* Direct calls also work with older owners. */
+          } finally {
+            clearTimeout(timeout);
+          }
+        }
+        if (this.current !== c) return;
+        this.emit(
+          c,
+          c.caller ? 'offer' : 'answer',
+          outgoing.length <= 16000 ? outgoing : sdp,
+        );
         return;
       }
       await new Promise<void>(resolve => setTimeout(resolve, 100));
@@ -265,12 +395,16 @@ export function useCalls<S extends Stream>(
   members?: { id: string; online: boolean; noDM?: boolean }[],
 ) {
   const [view, set] = useState<View<S>>();
-  const handlers = useRef({ send, notice });
-  handlers.current = { send, notice };
+  const handlers = useRef({ send, notice, media });
+  handlers.current = { send, notice, media };
   const [calls] = useState(
     () =>
       new Calls(
-        media,
+        {
+          ...media,
+          allocate: (...args) =>
+            handlers.current.media.allocate?.(...args) ?? Promise.resolve({}),
+        },
         (p, s) => handlers.current.send(p, s),
         set,
         t => handlers.current.notice(t),

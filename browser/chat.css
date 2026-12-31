@@ -348,13 +348,58 @@ dialog.search[open] {
   flex-wrap: wrap;
   justify-content: center;
 }
+
 .voice-call button {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--line);
+}
+.voice-call .incoming {
+  gap: 44px;
+}
+.voice-call .incoming button {
+  width: 66px;
+  height: 66px;
+}
+.voice-call .hidden,
+.voice-call .muted {
   background: var(--accent);
   color: var(--on);
-  border-radius: 24px;
-  padding: 12px 16px;
+}
+.voice-call .accept {
+  background: #138747;
+  color: white;
+  border: 0;
 }
 .voice-call .hangup {
-  background: #b92940;
+  background: #d92e40;
   color: white;
+  border: 0;
+}
+.voice-call > div .speaker {
+  position: absolute;
+  bottom: 0;
+  left: calc(50% - 26px);
+}
+.voice-call.audio > div:has(.speaker) {
+  height: 52px;
+}
+.voice-call button svg {
+  color: inherit;
+}
+.voice-call button.quality {
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  padding: 6px 12px;
+  color: inherit;
+  background: transparent;
+  font-size: 14px;
 }

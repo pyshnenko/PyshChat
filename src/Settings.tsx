@@ -19,6 +19,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Terms, documents } from './Terms';
 import { Archive } from './Archive';
 import { UpdatePanel } from './UpdatePanel';
 import { call } from './runtime';
@@ -58,6 +59,7 @@ function applyMode(value: string) {
   );
 }
 export function Preferences({ children }: { children: React.ReactNode }) {
+  const [acceptedAt, accept] = useState(0);
   const [options, set] = useState(defaults),
     [ready, start] = useState(false),
     [locked, lock] = useState(true),
@@ -83,6 +85,7 @@ export function Preferences({ children }: { children: React.ReactNode }) {
         applyMode(next.mode);
         set(next);
         lock(next.lock);
+        accept(result.acceptedAt ?? 0);
         start(true);
         fail('');
         if (next.lock && AppState.currentState === 'active') unlock();
@@ -112,7 +115,7 @@ export function Preferences({ children }: { children: React.ReactNode }) {
   const { styles: s } = useStyles();
   return (
     <Context.Provider value={{ options, save, locked }}>
-      {ready && children}
+      {ready && (acceptedAt ? children : <Terms accepted={accept} />)}
       {(!ready || locked) && (
         <Modal visible onRequestClose={() => {}}>
           <View style={s.lock}>
@@ -139,10 +142,7 @@ export function Preferences({ children }: { children: React.ReactNode }) {
 const pages = {
   'Как подключиться':
     'На одном телефоне создайте комнату. Подключите остальные устройства к той же сети Wi-Fi или точке доступа. Выберите комнату или сканируйте QR-код. Сверьте код заявки и подтвердите вход на телефоне владельца. Для ПК включите вход через браузер в приглашении и сверьте отпечаток HTTPS-сертификата. При выходе владельца связь прервётся.',
-  Конфиденциальность:
-    'Профиль, история, настройки и загруженные вложения хранятся на устройстве. Профиль передаётся при входе в комнату. При включённой видимости фото его увидят участники. Скрытие фото не стирает ранее переданные копии. Владелец получает общие сообщения. Личные сообщения через ретранслятор шифруются между клиентами. Сверяйте коды безопасности. Веб-страницу предоставляет телефон владельца: используйте браузер только с доверенным владельцем. Проверка обновлений обращается к pyshnet.ru и spamigor.ru при доступности интернета. Удаление локальной истории не удаляет копии у собеседников или в «Загрузках».',
-  'Пользовательское соглашение':
-    'Подключайтесь только к разрешённым сетям и соблюдайте правила площадки и перевозчика. Передавайте только материалы, которыми вправе делиться. Проверяйте собеседников и открывайте файлы только из доверенных источников. Приложение зависит от локальной связи и работы телефона владельца. Доставка и восстановление данных не гарантированы. Сохраняйте важные документы отдельно.',
+  ...documents,
 };
 export function Settings({
   close,
@@ -155,11 +155,15 @@ export function Settings({
   const { options: o, save } = useOptions();
   const [storage, manage] = useState(false),
     [page, show] = useState<keyof typeof pages>();
+  const [date, setDate] = useState('');
   const [alerts, update] =
     useState<Awaited<ReturnType<typeof call>>['alerts']>();
   useEffect(() => {
     call('options')
-      .then(r => update(r.alerts))
+      .then(r => {
+        if (r.acceptedAt) setDate(new Date(r.acceptedAt).toLocaleDateString());
+        update(r.alerts);
+      })
       .catch(() => Alert.alert('Настройки уведомлений недоступны'));
   }, []);
   function toggle(title: string, value: boolean, change: (v: boolean) => void) {
@@ -327,6 +331,7 @@ export function Settings({
               </Pressable>
               <Text style={s.group}>О приложении</Text>
               <UpdatePanel />
+              {!!date && <Text style={s.hint}>Условия приняты: {date}</Text>}
               {(Object.keys(pages) as (keyof typeof pages)[]).map(name => (
                 <Pressable key={name} onPress={() => show(name)}>
                   <Text style={s.link}>{name} ›</Text>

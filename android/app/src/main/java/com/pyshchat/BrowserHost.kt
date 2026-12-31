@@ -147,6 +147,7 @@ class BrowserHost(private val room:Room):Closeable {
                                 val n=src.read(buf)
                                 if(n<0)break
                                 peer.checkAccess()
+                                room.paceFile()
                                 out.write(buf,0,n)
                             }
                         }

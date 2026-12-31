@@ -72,7 +72,10 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def ruStore = providers.gradleProperty("rustore").orNull == "true"
 android {
+    if (ruStore) sourceSets.release.manifest.srcFile("src/rustore/AndroidManifest.xml")
+    buildFeatures { buildConfig true }
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
@@ -83,8 +86,9 @@ android {
         applicationId "com.pyshchat"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "0.1.16"
+        buildConfigField "boolean", "RUSTORE", ruStore.toString()
+        versionCode 20
+        versionName "0.1.18"
     }
     buildTypes {
         debug {
@@ -101,7 +105,7 @@ android {
 def bundleBrowser = tasks.register("bundleBrowser", Exec) {
     workingDir rootProject.projectDir.parentFile
     commandLine "node", "browser/build.mjs"
-    inputs.files(fileTree("../../browser"), file("../../web/style.css"), file("../../package-lock.json"))
+    inputs.files(fileTree("../../browser"), file("../../src/callIcons.ts"), file("../../src/calls.ts"), file("../../src/callQuality.ts"), file("../../web/style.css"), file("../../package-lock.json"))
     outputs.dir(layout.buildDirectory.dir("generated/browserAssets"))
 }
 tasks.named("preBuild").configure { dependsOn(bundleBrowser) }
@@ -110,7 +114,7 @@ tasks.named("preBuild").configure { dependsOn(bundleBrowser) }
 def signingDir = new File(System.getProperty("user.home"), ".android/pyshchat")
 def signerJar = new File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}/lib/apksigner.jar")
 def unsignedApk = layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk")
-def signedApk = layout.buildDirectory.file("outputs/signed/app-release.apk")
+def signedApk = layout.buildDirectory.file(ruStore ? "outputs/signed/app-rustore.apk" : "outputs/signed/app-release.apk")
 def signPyshRelease = tasks.register("signPyshRelease", JavaExec) {
     dependsOn("packageRelease")
     classpath = files(signerJar)

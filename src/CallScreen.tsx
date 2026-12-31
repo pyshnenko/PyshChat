@@ -1,3 +1,5 @@
+import Svg, { Path } from 'react-native-svg';
+import { callIcons, type CallIcon } from './callIcons';
 import React from 'react';
 import {
   AppState,
@@ -18,6 +20,7 @@ import {
   RTCPeerConnection,
   type MediaStream,
 } from 'react-native-webrtc';
+import { qualityLabel, details, encoding } from './callQuality';
 import { useDuration, labels, useCalls, type Media } from './calls';
 import { themed } from './theme';
 import { call } from './runtime';
@@ -50,9 +53,20 @@ const media: Media<MediaStream> = {
       return {
         close: () => pc.close(),
         remote: d => pc.setRemoteDescription(d),
-        async describe(offer) {
+        stats: () => pc.getStats(),
+        async adapt(level) {
+          const sender = pc.getSenders().find(s => s.track?.kind === 'video');
+          if (!sender) return;
+          const params = sender.getParameters();
+          if (!params.encodings?.length) return;
+          Object.assign(params.encodings[0], encoding(level));
+          await sender.setParameters(params);
+        },
+        async describe(offer, restart) {
           await pc.setLocalDescription(
-            offer ? await pc.createOffer() : await pc.createAnswer(),
+            offer
+              ? await pc.createOffer({ iceRestart: restart })
+              : await pc.createAnswer(),
           );
         },
         local: () =>
@@ -74,7 +88,11 @@ export function useAndroidCalls(
   const room = state.session;
   const session = room?.admitted ? room.session : undefined;
   const result = useCalls(
-    media,
+    {
+      ...media,
+      allocate: (peerId, id, ufrag) =>
+        call('mediaRelay', { session, peerId, id, ufrag }),
+    },
     async (peerId, signal) => {
       await call('callSignal', { session, peerId, signal });
     },
@@ -113,21 +131,22 @@ export function useAndroidCalls(
         calls.accept();
     }
   }, [calls, locked, state.calls, session, room?.members]);
+  const { id, peer, video, phase, local } = view ?? {};
   React.useEffect(() => {
-    if (!view || view.phase === 'incoming' || view.phase === 'outgoing') return;
-    const { id, peer, video, phase } = view;
+    if (!id || phase === 'incoming' || phase === 'outgoing') return;
+
     call('phoneState', {
       session,
       id,
       peerId: peer,
       phase,
       video,
-      media: !!view.local,
+      media: !!local,
     }).catch(() => {
       if (calls.current?.id === id)
         calls.end('Не удалось запустить фоновый звонок');
     });
-  }, [calls, session, view]);
+  }, [calls, session, id, peer, video, phase, local]);
   return { ...result, pip };
 }
 export function CallScreen({
@@ -136,7 +155,7 @@ export function CallScreen({
   calls,
   view,
 }: ReturnType<typeof useAndroidCalls> & { name?: string }) {
-  const { styles: s } = useStyles();
+  const { styles: s, colors } = useStyles();
   const elapsed = useDuration(view?.started);
   const [rear, setRear] = React.useState(false);
   React.useEffect(() => {
@@ -169,14 +188,39 @@ export function CallScreen({
   }
   if (!view) return pip ? <View style={s.screen} /> : null;
   const { phase, video, local, remote, muted, hidden } = view;
-  function button(label: string, action: () => void, danger = false) {
+  function button(icon: CallIcon, action: () => void) {
+    const [label, path] = callIcons[icon];
+    const phone = icon === 'accept' || icon === 'hangup';
+    const off = icon === 'muted' || icon === 'hidden';
     return (
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={
+          icon === 'hangup' && phase === 'incoming' ? 'Отклонить' : label
+        }
         onPress={action}
-        style={[s.button, danger && s.danger]}
+        android_ripple={{ color: colors.ripple }}
+        style={[
+          s.button,
+          off && s.off,
+          phone && s[icon],
+          phase === 'incoming' && s.large,
+        ]}
       >
-        <Text style={[s.label, danger && s.red]}>{label}</Text>
+        <Svg
+          width={phone ? 30 : 24}
+          height={phone ? 30 : 24}
+          viewBox="0 0 24 24"
+        >
+          <Path
+            d={path}
+            fill={phone ? 'white' : 'none'}
+            stroke={phone ? 'none' : off ? colors.onPrimary : colors.text}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </Svg>
       </Pressable>
     );
   }
@@ -191,6 +235,24 @@ export function CallScreen({
             {video ? 'Видеозвонок' : 'Аудиозвонок'} · {labels[phase]}
             {elapsed}
           </Text>
+          {view.quality ? (
+            <Pressable
+              hitSlop={6}
+              accessibilityRole="button"
+              onPress={() =>
+                Alert.alert('Качество звонка', details(view.quality!))
+              }
+            >
+              <Text style={s.status}>
+                {qualityLabel(view.quality, phase === 'recovering', video)}
+              </Text>
+            </Pressable>
+          ) : view.vpn && phase === 'connecting' ? (
+            <Text style={s.status}>
+              VPN активен. Если связь не установится, разрешите доступ к
+              локальной сети.
+            </Text>
+          ) : null}
         </>
       )}
       <View style={s.stage}>
@@ -221,7 +283,7 @@ export function CallScreen({
       {!pip && (
         <View style={s.controls}>
           {local &&
-            button('Звук', () =>
+            button('speaker', () =>
               Alert.alert(
                 'Вывод звука',
                 undefined,
@@ -236,25 +298,17 @@ export function CallScreen({
           {local &&
             video &&
             !hidden &&
-            button('Сменить камеру', () => {
+            button('flip', () => {
               local.getVideoTracks()[0]?._switchCamera();
               setRear(!rear);
             })}
-          {phase === 'incoming' && button('Принять', () => calls.accept())}
+          {phase === 'incoming' && button('accept', () => calls.accept())}
           {local &&
-            button(muted ? 'Вкл. микрофон' : 'Выкл. микрофон', () =>
-              calls.toggle('audio'),
-            )}
+            button(muted ? 'muted' : 'mic', () => calls.toggle('audio'))}
           {local &&
             video &&
-            button(hidden ? 'Вкл. камеру' : 'Выкл. камеру', () =>
-              calls.toggle('video'),
-            )}
-          {button(
-            phase === 'incoming' ? 'Отклонить' : 'Завершить',
-            () => calls.end(),
-            true,
-          )}
+            button(hidden ? 'hidden' : 'camera', () => calls.toggle('video'))}
+          {button('hangup', () => calls.end())}
         </View>
       )}
     </View>
@@ -291,9 +345,18 @@ const useStyles = themed(c =>
       justifyContent: 'center',
       gap: 8,
     },
-    button: { backgroundColor: c.primary, padding: 14, borderRadius: 24 },
-    label: { color: c.onPrimary, fontWeight: '600' },
-    danger: { backgroundColor: c.dangerSurface },
-    red: { color: c.danger },
+    button: {
+      backgroundColor: c.input,
+      width: 52,
+      height: 52,
+      borderRadius: 34,
+      alignItems: 'center',
+      justifyContent: 'center',
+      overflow: 'hidden',
+    },
+    large: { width: 66, height: 66, marginHorizontal: 18 },
+    off: { backgroundColor: c.primary },
+    accept: { backgroundColor: '#138747' },
+    hangup: { backgroundColor: '#D92E40' },
   }),
 );

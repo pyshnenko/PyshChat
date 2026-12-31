@@ -21,9 +21,14 @@ execFileSync(
     ? [
         '/d',
         '/c',
-        'gradlew.bat :app:assembleRelease --max-workers=4 --console=plain',
+        'gradlew.bat :app:assembleRelease -Prustore=false --max-workers=4 --console=plain',
       ]
-    : [':app:assembleRelease', '--max-workers=4', '--console=plain'],
+    : [
+        ':app:assembleRelease',
+        '-Prustore=false',
+        '--max-workers=4',
+        '--console=plain',
+      ],
   { cwd: 'android', stdio: 'inherit' },
 );
 

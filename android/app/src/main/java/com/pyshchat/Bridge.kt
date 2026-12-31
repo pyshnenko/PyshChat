@@ -161,6 +161,9 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
         } finally { requests.remove(id) }
     }
     @ReactMethod fun respond(id:String,value:String) { requests[id]?.complete(value) }
+    private val termsVersion = if(BuildConfig.RUSTORE) "store-1" else "direct-1"
+    private fun accepted() = profiles.getString("acceptedTerms",null)==termsVersion && profiles.getLong("termsAt",0)>0
+    override fun getConstants():Map<String,Any> = mapOf("storeBuild" to BuildConfig.RUSTORE, "appVersion" to BuildConfig.VERSION_NAME)
     override fun getName()="PyshChat"
     @ReactMethod fun command(action:String,json:String,promise:Promise) {
         try {
@@ -171,7 +174,13 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 else channel().open(p.getString("key"))
             val result=JSONObject()
             when(action) {
-                "options" -> result.put("options",app.chatOptions()).put("alerts",alerts.settings())
+                "acceptTerms" -> {
+                    val time=System.currentTimeMillis()
+                    check(profiles.edit().putString("acceptedTerms",termsVersion).putLong("termsAt",time).commit())
+                    result.put("acceptedAt",time)
+                }
+                "options" -> result.put("acceptedAt",if(accepted())profiles.getLong("termsAt",0) else 0L)
+                    .put("options",app.chatOptions()).put("alerts",alerts.settings())
                 "saveOptions" -> {
                     check(room==null && !SessionService.restoring)
                     val previous=app.chatOptions()
@@ -242,6 +251,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Pysh Chat",p.getString("text")))
                 }
                 "updateInfo","updateManifest","updateDownload","updateChecked","updateInstall" -> {
+                    check(!BuildConfig.RUSTORE && accepted())
                     updateWorker.execute {
                         try {
                             val output=updates.command(action,p) { percent ->
@@ -313,7 +323,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                         .put("trusted",JSONArray(trust.all.map { JSONObject().put("key",it.key).put("value",it.value) }))
                     notice=""
                 }
-                "scan" -> if(room==null) {
+                "scan" -> if(accepted() && room==null) {
                     // NSD releases a stopped listener asynchronously. Never reuse it for a new scan.
                     discovery.stop()
                     discovery=Discovery(app).also { SessionService.discovery=it }
@@ -325,6 +335,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "hotspot" -> runCatching { activity.startActivity(Intent("android.settings.TETHER_SETTINGS")) }
                     .getOrElse { activity.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
                 "host","join","restore","resumeBackground" -> {
+                    check(accepted())
                     val background=action=="resumeBackground"
                     if(background && (!SessionService.restoring || room!=null)){
                         promise.resolve("{}")
@@ -387,6 +398,23 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "disconnect" -> room!!.disconnect(p.getString("id"))
                 "copy" -> app.getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("Pysh Chat",p.getString("text")))
+                "mediaRelay" -> {
+                    check(room!=null && room.attempt==p.getString("session"))
+                    val network=app.getSystemService(android.net.ConnectivityManager::class.java)
+                    if(network!=null)runCatching {
+                        val caps=network.getNetworkCapabilities(network.activeNetwork)
+                        result.put("vpn",caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true)
+                        val wifi=JSONArray()
+                        @Suppress("DEPRECATION")
+                        for(net in network.allNetworks) {
+                            if(network.getNetworkCapabilities(net)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)!=true)continue
+                            network.getLinkProperties(net)?.linkAddresses?.forEach { wifi.put(it.address.hostAddress) }
+                        }
+                        result.put("wifi",wifi)
+                    }
+                    room.requestMedia(p){ promise.resolve(result.put("media",it).toString()) }
+                    return
+                }
                 "phoneState" -> {
                     check(room!=null && room.attempt==p.getString("session"))
                     checkNotNull(SessionService.phone).update(channel(),p)

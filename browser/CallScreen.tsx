@@ -1,4 +1,6 @@
+import { callIcons, type CallIcon } from '../src/callIcons';
 import { useEffect, useRef, useState } from 'react';
+import { qualityLabel, details, encoding } from '../src/callQuality';
 import { useDuration, labels, useCalls, type Media } from '../src/calls';
 export const media: Media<MediaStream> = {
   capture: video => navigator.mediaDevices.getUserMedia({ audio: true, video }),
@@ -15,9 +17,20 @@ export const media: Media<MediaStream> = {
       return {
         close: () => pc.close(),
         remote: d => pc.setRemoteDescription(d),
-        async describe(offer) {
+        stats: () => pc.getStats(),
+        async adapt(level) {
+          const sender = pc.getSenders().find(s => s.track?.kind === 'video');
+          if (!sender) return;
+          const params = sender.getParameters();
+          if (!params.encodings?.length) return;
+          Object.assign(params.encodings[0], encoding(level));
+          await sender.setParameters(params);
+        },
+        async describe(offer, restart) {
           await pc.setLocalDescription(
-            offer ? await pc.createOffer() : await pc.createAnswer(),
+            offer
+              ? await pc.createOffer({ iceRestart: restart })
+              : await pc.createAnswer(),
           );
         },
         local: () =>
@@ -31,6 +44,36 @@ export const media: Media<MediaStream> = {
     }
   },
 };
+function control(
+  icon: CallIcon,
+  action: () => void,
+  title: string = callIcons[icon][0],
+) {
+  const phone = icon === 'accept' || icon === 'hangup';
+  return (
+    <button
+      type="button"
+      className={icon}
+      title={title}
+      aria-label={title}
+      onClick={action}
+    >
+      <svg
+        width={phone ? 30 : 24}
+        height={phone ? 30 : 24}
+        viewBox="0 0 24 24"
+        fill={phone ? 'currentColor' : 'none'}
+        stroke={phone ? 'none' : 'currentColor'}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d={callIcons[icon][1]} />
+      </svg>
+    </button>
+  );
+}
 function Playback({
   stream,
   local = false,
@@ -57,11 +100,12 @@ function Playback({
         muted={local}
         className={local ? 'preview' : 'remote'}
       />
-      {blocked && (
-        <button onClick={() => ref.current?.play().then(() => set(false))}>
-          Включить звук
-        </button>
-      )}
+      {blocked &&
+        control(
+          'speaker',
+          () => ref.current?.play().then(() => set(false)),
+          'Включить звук',
+        )}
     </>
   );
 }
@@ -84,27 +128,29 @@ export function CallScreen({
         {video ? 'Видеозвонок' : 'Аудиозвонок'} · {labels[phase]}
         {elapsed}
       </span>
+      {view.quality && (
+        <button
+          className="quality"
+          onClick={() => window.alert(details(view.quality!))}
+        >
+          {qualityLabel(view.quality, phase === 'recovering', video)}
+        </button>
+      )}
       <div>
         {remote && <Playback stream={remote} />}
         {video && local && !hidden && <Playback stream={local} local />}
       </div>
-      <footer>
-        {phase === 'incoming' && (
-          <button onClick={() => calls.accept()}>Принять</button>
+      <footer className={phase === 'incoming' ? 'incoming' : ''}>
+        {phase === 'incoming' && control('accept', () => calls.accept())}
+        {local && control(muted ? 'muted' : 'mic', () => calls.toggle('audio'))}
+        {local &&
+          video &&
+          control(hidden ? 'hidden' : 'camera', () => calls.toggle('video'))}
+        {control(
+          'hangup',
+          () => calls.end(),
+          phase === 'incoming' ? 'Отклонить' : 'Завершить',
         )}
-        {local && (
-          <button onClick={() => calls.toggle('audio')}>
-            {muted ? 'Вкл.' : 'Выкл.'} микрофон
-          </button>
-        )}
-        {local && video && (
-          <button onClick={() => calls.toggle('video')}>
-            {hidden ? 'Вкл.' : 'Выкл.'} камеру
-          </button>
-        )}
-        <button className="hangup" onClick={() => calls.end()}>
-          {phase === 'incoming' ? 'Отклонить' : 'Завершить'}
-        </button>
       </footer>
     </section>
   );

@@ -123,6 +123,10 @@ export type StorageInfo = {
   recoverable: boolean;
 };
 export type State = {
+  acceptedAt?: number;
+  media?: { host: string; port: number };
+  vpn?: boolean;
+  wifi?: string[];
   calls?: { peer: string; signal: { id: string }; answer?: boolean }[];
   draft?: string;
   storage?: StorageInfo;
