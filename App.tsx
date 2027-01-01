@@ -2,10 +2,11 @@ import { CallScreen, useAndroidCalls } from './src/CallScreen';
 import { Preferences, Settings, useOptions } from './src/Settings';
 import { Archive } from './src/Archive';
 import { UpdatePanel } from './src/UpdatePanel';
+import { ConnectionGuide } from './src/ConnectionGuide';
 import { Lobby, NewRoom } from './src/Lobby';
 import { themed } from './src/theme';
 import { Avatar } from './src/Avatar';
-import { validLogin } from './src/profile';
+import { initialScreen, validLogin } from './src/profile';
 import type { Profile } from './src/types';
 import React, { useEffect, useState } from 'react';
 import {
@@ -128,7 +129,7 @@ function Chat() {
       run('dialog', { peerId: peer });
   }
   const [screen, show] = useState<
-    'loading' | 'name' | 'rooms' | 'create' | 'manual'
+    'loading' | 'guide' | 'name' | 'rooms' | 'create' | 'manual'
   >('loading');
   const [details, toggle] = useState<'invite' | 'info' | 'alerts' | false>(
     false,
@@ -180,15 +181,12 @@ function Chat() {
   useEffect(() => {
     let alive = true;
     call('profile')
-      .then(({ profile }) => {
+      .then(result => {
         if (!alive) return;
-        if (!profile) {
-          show('name');
-          return;
-        }
-        setSaved(profile);
-        fillProfile(profile);
-        show('rooms');
+        show(initialScreen(result));
+        if (!result.profile) return;
+        setSaved(result.profile);
+        fillProfile(result.profile);
         return call('scan');
       })
       .catch(e => {
@@ -352,6 +350,9 @@ function Chat() {
   const lobby =
     !state.recovery && !room && (screen === 'rooms' || screen === 'create');
   const join = (target: Target) => run('join', { ...target, name });
+  if (screen === 'guide' && !room && !state.recovery) {
+    return <ConnectionGuide onFinish={() => show('name')} />;
+  }
   const field = {
     style: s.input,
     placeholderTextColor: colors.placeholder,

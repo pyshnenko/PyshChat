@@ -19,7 +19,8 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Terms, documents } from './Terms';
+import { ConnectionGuide } from './ConnectionGuide';
+import { Terms, documents as pages } from './Terms';
 import { Archive } from './Archive';
 import { UpdatePanel } from './UpdatePanel';
 import { call } from './runtime';
@@ -139,11 +140,6 @@ export function Preferences({ children }: { children: React.ReactNode }) {
     </Context.Provider>
   );
 }
-const pages = {
-  'Как подключиться':
-    'На одном телефоне создайте комнату. Подключите остальные устройства к той же сети Wi-Fi или точке доступа. Выберите комнату или сканируйте QR-код. Сверьте код заявки и подтвердите вход на телефоне владельца. Для ПК включите вход через браузер в приглашении и сверьте отпечаток HTTPS-сертификата. При выходе владельца связь прервётся.',
-  ...documents,
-};
 export function Settings({
   close,
   trusted,
@@ -153,6 +149,7 @@ export function Settings({
 }) {
   const { styles: s, colors: c } = useStyles();
   const { options: o, save } = useOptions();
+  const [guide, setGuide] = useState(false);
   const [storage, manage] = useState(false),
     [page, show] = useState<keyof typeof pages>();
   const [date, setDate] = useState('');
@@ -330,6 +327,12 @@ export function Settings({
                 <Text style={s.link}>Память и автоочистка ›</Text>
               </Pressable>
               <Text style={s.group}>О приложении</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setGuide(true)}
+              >
+                <Text style={s.link}>Как подключиться ›</Text>
+              </Pressable>
               <UpdatePanel />
               {!!date && <Text style={s.hint}>Условия приняты: {date}</Text>}
               {(Object.keys(pages) as (keyof typeof pages)[]).map(name => (
@@ -340,6 +343,7 @@ export function Settings({
             </>
           )}
         </ScrollView>
+        {guide && <ConnectionGuide replay onFinish={() => setGuide(false)} />}
         {storage && <Archive storageOnly close={() => manage(false)} />}
       </SafeAreaView>
     </Modal>

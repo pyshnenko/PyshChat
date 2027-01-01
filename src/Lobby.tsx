@@ -43,7 +43,7 @@ const paths = {
   hotspot:
     'M12 10v12M14 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0M7 4q-4 4 0 9M17 4q4 4 0 9M4 1q-6 7 0 15M20 1q6 7 0 15',
 };
-function Icon({
+export function Icon({
   name,
   color,
   size = 22,

@@ -1,4 +1,14 @@
 import { check, record, string } from './protocol';
+import type { State } from './types';
+
+export function initialScreen({
+  profile,
+  guideDone,
+}: Pick<State, 'profile' | 'guideDone'>) {
+  if (profile) return 'rooms';
+  return guideDone ? 'name' : 'guide';
+}
+
 export function validLogin(login: string) {
   return /^[a-zA-Z0-9_]{1,32}$/.test(login);
 }

@@ -279,6 +279,11 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     return
                 }
                 "profile" -> result.put("profile",profiles.getString("user",null)?.let { JSONObject(it) })
+                    .put("guideDone",profiles.getBoolean("guideDone",false))
+                "finishGuide" -> {
+                    check(accepted())
+                    check(profiles.edit().putBoolean("guideDone",true).commit())
+                }
                 "saveProfile" -> {
                     check(room==null && json.length<=13000)
                     check(profiles.edit().putString("user",json).commit())

@@ -124,6 +124,7 @@ export type StorageInfo = {
 };
 export type State = {
   acceptedAt?: number;
+  guideDone?: boolean;
   media?: { host: string; port: number };
   vpn?: boolean;
   wifi?: string[];
