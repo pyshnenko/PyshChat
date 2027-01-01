@@ -244,6 +244,45 @@ test('caption waits for its upload without blocking unrelated text', () => {
   expect(nextBatch({ ...data, queue: [edit] }).request.message).toEqual(edit);
 });
 
+test.each([false, true])(
+  'replies follow pending files and nested replies (direct=%s)',
+  direct => {
+    const attachment = { ...file, sender: peer };
+    const reply = {
+      ...text,
+      sender: peer,
+      messageId: attempt.replace('0', '1'),
+      replyTo: peer + ':' + attachment.messageId,
+    };
+    const nested = {
+      ...reply,
+      messageId: attempt.replace('0', '2'),
+      replyTo: peer + ':' + reply.messageId,
+    };
+    const batch = (queue: object[]) =>
+      nextBatch({ attempt, after: 0, direct, queue });
+    expect(batch([attachment, reply, nested, text]).request.message).toBe(text);
+    const first = batch([attachment, reply, nested]);
+    expect(first.request.message).toBe(direct ? attachment : undefined);
+    expect(first.file).toBe(direct ? undefined : attachment);
+    expect(batch([reply, nested]).request.message).toBe(reply);
+    expect(batch([nested]).request.message).toBe(nested);
+  },
+);
+
+test('an attachment replying to queued text waits for its acknowledgement', () => {
+  const parent = { ...text, sender: peer };
+  const reply = {
+    ...file,
+    messageId: attempt.replace('0', '1'),
+    replyTo: peer + ':' + parent.messageId,
+  };
+  const batch = nextBatch({ attempt, after: 0, queue: [parent, reply] });
+  expect(batch.request.message).toBe(parent);
+  expect(batch.file).toBeUndefined();
+  expect(nextBatch({ attempt, after: 1, queue: [reply] }).file).toBe(reply);
+});
+
 test('browser grants are temporary, revocable and cannot use saved trust', () => {
   const server = new RoomServer();
   const request = (packet: object) =>

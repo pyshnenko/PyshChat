@@ -33,20 +33,20 @@ export function joinResult(raw: unknown) {
 export function nextBatch(raw: unknown) {
   const data = record(raw);
   check(Array.isArray(data.queue));
-  const queue = data.queue.map(record);
-  // A caption change must not overtake the initial upload.
-  const text = queue.find(
-    m =>
-      m.version === undefined &&
-      !(
-        (m.change === 'edit' || m.interaction) &&
-        queue.some(
-          file =>
-            file.version && file.sender + ':' + file.messageId === m.target,
-        )
-      ),
-  );
-  const file = queue.find(m => m.version !== undefined);
+  // SQLite returns pending rows in creation order. Files and text travel on
+  // separate sockets, so even a reply to a reply must wait for its parent.
+  const pending = new Set<string>();
+  let text, file;
+  for (const value of data.queue) {
+    const m = record(value);
+    const parent = m.replyTo ?? m.target;
+    const blocked = typeof parent === 'string' && pending.has(parent);
+    pending.add(m.sender + ':' + m.messageId);
+    if (blocked) continue;
+    if (m.version === undefined) text ??= m;
+    else file ??= m;
+    if (text && file) break;
+  }
   return {
     request: {
       op: 'SYNC',

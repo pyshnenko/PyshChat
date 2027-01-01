@@ -43,13 +43,16 @@ class Transport(private val identity: Identity, context: android.content.Context
     }
     private val sockets = ConcurrentHashMap.newKeySet<SSLSocket>()
     private val pool = ThreadPoolExecutor(0,24,30,TimeUnit.SECONDS,SynchronousQueue())
-    private var listener: SSLServerSocket? = null
-    fun listen(preferred: Int=48573, handle: (Link)->Unit): Int {
+    // The host has two independent accept loops: private chats and the room.
+    // Interrupting a worker alone does not unblock ServerSocket.accept().
+    private val listeners = mutableListOf<SSLServerSocket>()
+    @Synchronized fun listen(preferred: Int=48573, handle: (Link)->Unit): Int {
+        check(!pool.isShutdown)
         val factory = identity.tls.serverSocketFactory
         val server = (try { factory.createServerSocket(preferred) } catch (_: BindException) {
             factory.createServerSocket(0)
         }) as SSLServerSocket
-        listener = server
+        listeners.add(server)
         server.needClientAuth = true
         pool.execute {
             while (!server.isClosed) {
@@ -80,9 +83,10 @@ class Transport(private val identity: Identity, context: android.content.Context
             use(tls,action)
         }
     }
-    override fun close() {
+    @Synchronized override fun close() {
         pool.shutdownNow()
-        listener?.close()
+        listeners.forEach { runCatching { it.close() } }
+        listeners.clear()
         sockets.forEach { runCatching { it.close() } }
     }
 }

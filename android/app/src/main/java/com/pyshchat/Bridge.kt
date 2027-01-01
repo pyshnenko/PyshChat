@@ -441,8 +441,17 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                 "voiceStop" -> stopVoice()
                 "voiceCancel" -> cancelVoice()
                 "voiceSend" -> finishVoice(channel(),p.optString("replyTo"))
-                "send" -> channel().send(p.getString("text"),replyTo=p.optString("replyTo"))
-                "change" -> channel().change(p.getString("key"),p.getString("change"),p.optString("text"))
+                "send","change" -> {
+                    // The composer may clear its draft only after the local SQLite commit.
+                    // Never wait on this thread: the worker calls back into JS for validation.
+                    val done:(Exception?)->Unit={ failure ->
+                        if(failure==null)promise.resolve("{}")
+                        else promise.reject("QUEUE","Не удалось сохранить сообщение. Повторите отправку.",failure)
+                    }
+                    if(action=="send")channel().send(p.getString("text"),replyTo=p.optString("replyTo"),onQueued=done)
+                    else channel().change(p.getString("key"),p.getString("change"),p.optString("text"),done)
+                    return
+                }
                 "forward" -> room!!.forward(p.optString("peerId"),p.getString("key"),p.getString("destination"))
                 "pick" -> { picker=channel() to p.optString("replyTo"); activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)

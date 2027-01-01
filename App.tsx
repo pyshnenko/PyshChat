@@ -305,12 +305,18 @@ function Chat() {
         show('rooms');
         await call('scan');
       }
-      set(await call('state', { selected: selected ?? 'list' }));
-      return true;
     } catch (e) {
       report(String(e));
       return false;
     }
+    // A failed refresh must not make an already committed send look unsent.
+    // The next poll will pick up the new state.
+    try {
+      set(await call('state', { selected: selected ?? 'list' }));
+    } catch (e) {
+      report(String(e));
+    }
+    return true;
   }
   useEffect(() => {
     let alive = true;

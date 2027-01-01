@@ -24,6 +24,13 @@ fun main(args: Array<String>) {
     } finally { old.delete(); fresh.delete() }
     val tmp=File(dir,"video.part")
     val dest=File(dir,"video")
+    val tiny=byteArrayOf(1,2,3)
+    val expected=hash(tiny)
+    val wrong=DataInputStream(byteArrayOf(1,2,4).inputStream())
+    check(runCatching { receiveBlock(wrong,tmp,dest,0,3,expected) }.isFailure)
+    check(!tmp.exists() && !dest.exists())
+    receiveBlock(DataInputStream(tiny.inputStream()),tmp,dest,0,3,expected)
+    check(dest.version()==expected && dest.delete())
     val count=if("--large" in args) 1000 else 4
     val size=BLOCK.toLong()*count
     val buf=ByteArray(BLOCK)

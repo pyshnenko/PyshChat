@@ -44,6 +44,7 @@ function Poster({ fileKey, peerId }: { fileKey: string; peerId?: string }) {
   );
 }
 const visibility = { itemVisiblePercentThreshold: 35, minimumViewTime: 350 };
+const anchor = { minIndexForVisible: 0, autoscrollToTopThreshold: 40 };
 type Props = {
   dial?: (video: boolean) => void;
   reply: (m: Message) => void;
@@ -83,7 +84,7 @@ export function ChatFeed({
   const [playing, play] = useState('');
   const [viewer, show] = useState<Message>();
   const list = useRef<FlatList<Message>>(null);
-  const [away, setAway] = useState(false);
+  const [scroll, setScroll] = useState<'bottom' | 'near' | 'away'>('bottom');
   const [viewport, setViewport] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
   const [highlight, setHighlight] = useState(target);
@@ -184,13 +185,24 @@ export function ChatFeed({
       ) : null}
       <FlatList
         ref={list}
-        maintainVisibleContentPosition={{
-          minIndexForVisible: 0,
-          autoscrollToTopThreshold: 40,
-        }}
+        // At offset zero the inverted list already follows new messages.
+        // Anchoring here can make RN wait for a scroll event that never
+        // occurs on a short list, blocking subsequent visibility callbacks.
+        maintainVisibleContentPosition={
+          scroll === 'bottom' ? undefined : anchor
+        }
         onLayout={event => setViewport(event.nativeEvent.layout.height)}
         onContentSizeChange={(_, height) => setContentHeight(height)}
-        onScroll={event => setAway(event.nativeEvent.contentOffset.y > 40)}
+        onScroll={event => {
+          const { y } = event.nativeEvent.contentOffset;
+          setScroll(
+            y > anchor.autoscrollToTopThreshold
+              ? 'away'
+              : y > 0
+              ? 'near'
+              : 'bottom',
+          );
+        }}
         scrollEventThrottle={64}
         ListHeaderComponent={
           !historical ? (
@@ -504,7 +516,7 @@ export function ChatFeed({
           );
         }}
       />
-      {!historical && away && contentHeight > viewport + 40 ? (
+      {!historical && scroll === 'away' && contentHeight > viewport + 40 ? (
         <Pressable
           style={[s.down, theme.bubble]}
           accessibilityRole="button"

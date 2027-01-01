@@ -103,8 +103,8 @@ class Alerts(private val app:Context, private val decide:(JSONObject)->Unit) {
             val pos=intent.getLongExtra("position",0)
             val text=RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString()?.trim() ?: return
             if(text.length !in 1..3000 || channel.attempt!=intent.getStringExtra("channel"))return
-            if(channel.unreadMessage(key,pos))channel.send(text,replyTo=key,onQueued={
-                if(SessionService.room===room){
+            if(channel.unreadMessage(key,pos))channel.send(text,replyTo=key,onQueued={ failure ->
+                if(failure==null && SessionService.room===room){
                     runCatching { acknowledge(peer,key) }
                     room.readChanged(channel.attempt,pos)
                 }

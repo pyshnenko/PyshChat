@@ -2,3 +2,4 @@ releases/0.1.15/PyshChat-0.1.15.apk filter=lfs diff=lfs merge=lfs -text
 releases/0.1.16/PyshChat-0.1.16.apk filter=lfs diff=lfs merge=lfs -text
 releases/0.1.18/PyshChat-0.1.18.apk filter=lfs diff=lfs merge=lfs -text
 releases/0.1.19/PyshChat-0.1.19.apk filter=lfs diff=lfs merge=lfs -text
+releases/0.2.0/PyshChat-0.2.0.apk filter=lfs diff=lfs merge=lfs -text
