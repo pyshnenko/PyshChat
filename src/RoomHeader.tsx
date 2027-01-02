@@ -157,6 +157,8 @@ export function RoomHeader({
                         (room.stats?.transfers
                           ? ' Активных передач: ' + room.stats.transfers + '.'
                           : '')
+                    : room.hotspot?.startsWith('Wi-Fi:')
+                    ? 'При выходе отключится точка доступа, созданная приложением. Другие участники потеряют связь с новым сервером.'
                     : 'Вы отключитесь от общего и личных чатов.',
                   [{ text: 'Отмена' }, { text: 'Выйти', onPress: leave }],
                 )
@@ -171,12 +173,24 @@ export function RoomHeader({
 export function RoomInfo({
   room,
   remove,
+  transfer,
 }: {
   room: Session;
   remove: (id: string) => void;
+  transfer: (id: string) => void;
 }) {
   const { styles: s, colors } = useStyles();
   const st = room.stats;
+  const guests = room.members.filter(m => m.id !== room.deviceId);
+  const reason = room.webPort
+    ? 'Сначала отключите вход с компьютера в приглашении.'
+    : room.pending?.length
+    ? 'Сначала разберите заявки на вход.'
+    : guests.some(m => !m.online || !m.handover)
+    ? 'Для передачи все участники должны быть в сети и использовать Android-версию 0.2.1 или новее.'
+    : st?.transfers || st?.queued
+    ? 'Дождитесь окончания передач и отправки очереди.'
+    : '';
   const summary = st
     ? [
         room.hosting ? 'Владелец комнаты' : room.status,
@@ -219,7 +233,32 @@ export function RoomInfo({
                 : 'Нет связи'}
             </Text>
           </View>
-          {room.hosting && m.id !== room.ownerId && m.id !== room.deviceId ? (
+          {room.hosting &&
+          !room.handover &&
+          m.id !== room.deviceId &&
+          m.online &&
+          m.handover &&
+          !reason ? (
+            <Action
+              label={'Передать управление: ' + m.name}
+              path="M3 17 2 6l6 5 4-8 4 8 6-5-1 11H3Zm1 4h16"
+              press={() =>
+                Alert.alert(
+                  'Передать управление?',
+                  m.name +
+                    ' будет вести комнату и принимать заявки. Вы останетесь участником. Если вы раздаёте Wi-Fi, не выключайте точку доступа.',
+                  [
+                    { text: 'Отмена', style: 'cancel' },
+                    { text: 'Предложить', onPress: () => transfer(m.id) },
+                  ],
+                )
+              }
+            />
+          ) : null}
+          {room.hosting &&
+          !room.handover &&
+          m.id !== room.ownerId &&
+          m.id !== room.deviceId ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={'Удалить участника ' + m.name}
@@ -254,6 +293,12 @@ export function RoomInfo({
           ) : null}
         </View>
       ))}
+      {room.hosting && guests.length && !room.handover ? (
+        <Text style={s.detail}>
+          {reason ||
+            'Нажмите на корону рядом с участником, чтобы передать ему управление комнатой.'}
+        </Text>
+      ) : null}
       {st ? (
         <View style={s.panel}>
           <Text style={s.name}>Состояние соединения</Text>

@@ -234,6 +234,7 @@ class Bridge(private val ctx:ReactApplicationContext):ReactContextBaseJavaModule
                     check(room!=null && room.hosting && room.attempt==p.getString("session"))
                     room.journal.permissions(p.getJSONObject("access"))
                 }
+                "handover" -> room!!.handover(p)
                 "retry" -> room?.wake()
                 "readChanged" -> room?.readChanged(p.getString("session"),p.getLong("position"))
                 "alert" -> alerts.show(p)

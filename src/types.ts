@@ -14,6 +14,7 @@ export type Guest = Partial<Profile> & {
   code: string;
 };
 export type Member = Partial<Profile> & {
+  handover?: boolean;
   browser?: boolean;
   hasPhoto?: boolean;
   noDM?: boolean;
@@ -59,6 +60,13 @@ export type Stats = {
   receivedBytes: number;
 };
 export type Session = {
+  handover?: {
+    id: string;
+    target: string;
+    phase: 'offer' | 'preparing' | 'verifying' | 'switching';
+    bytes: number;
+  };
+  handoverNotice?: string;
   callHistory?: {
     id: string;
     incoming: boolean;

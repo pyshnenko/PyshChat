@@ -18,6 +18,7 @@ class Phone(private val service:SessionService) {
     private val handler=Handler(Looper.getMainLooper())
     private var base:Notification?=null
     private var current:Line?=null
+    @Synchronized fun busy() = current!=null
     private class Line(val chat:Room,val signal:JSONObject,val incoming:Boolean){
         val id=signal.getString("id")
         val video=signal.getBoolean("video")

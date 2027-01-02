@@ -16,8 +16,14 @@ class SessionJournal(private val db: History, saved:JSONObject?) {
     @Synchronized fun webKeys(value:JSONObject){
         if(!sealed)data.put("webKeys",value)
     }
-    @Synchronized fun save(room:Room) {
+    @Synchronized fun save(room:Room, resetAccess:Boolean=false, newAccess:JSONObject?=null) {
         if(sealed || !room.admitted) return
+        if(resetAccess) {
+            access=newAccess
+            data.put("access",newAccess)
+        }
+        data.put("groupSequence",true).put("origin",room.origin).put("routingOwner",room.routingOwner)
+            .put("previousThrough",room.previousThrough).put("roomDM",room.roomDM).put("roomLimit",room.roomLimit)
         data.put("session",room.attempt).put("device",room.identity.id).put("hosting",room.hosting)
             .put("roomId",room.roomId).put("ownerId",room.ownerId).put("name",room.name)
             .put("host",room.host).put("port",room.port).put("title",room.title)

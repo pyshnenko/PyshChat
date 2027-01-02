@@ -20,6 +20,7 @@ type Admission = ReturnType<typeof profileFields> & {
   noDM?: boolean;
   spki?: string;
   webDm?: boolean;
+  handover?: boolean;
   attempt: string;
   name: string;
   code: string;
@@ -34,9 +35,11 @@ export class RoomServer {
   private attempts: number[] = [];
   // A one-session grant is tied to both the authenticated key and JOIN nonce.
   private grants = new Map<string, string>();
+  private delegated = false;
   constructor(saved?: unknown) {
     if (saved == null) return;
     const s = record(saved);
+    this.delegated = s.delegated === true;
     for (const [peer, attempt] of Object.entries(record(s.grants)))
       this.grants.set(fingerprint(peer), id(attempt));
     for (const [peer, attempt] of Object.entries(record(s.removed)))
@@ -46,9 +49,40 @@ export class RoomServer {
   }
   snapshot() {
     return {
+      ...(this.delegated ? { delegated: true } : {}),
       grants: Object.fromEntries(this.grants),
       removed: Object.fromEntries(this.removedAttempts),
       manual: [...this.manualOnly],
+    };
+  }
+  // Only live, already admitted Android sessions move. In particular, do
+  // not copy either device's remembered guests or pending applications.
+  handover(owner: string, attempt: string, target: string, now = Date.now()) {
+    fingerprint(owner);
+    fingerprint(target);
+    const next = this.guests.get(target);
+    check(
+      owner !== target &&
+        next?.state === 'ok' &&
+        next.endpoint &&
+        !this.pending.length,
+    );
+    const grants: Record<string, string> = { [owner]: id(attempt) };
+    for (const [peer, g] of this.guests) {
+      if (g.state !== 'ok') continue;
+      check(
+        peer !== owner &&
+          !g.browser &&
+          g.handover &&
+          g.events &&
+          now - g.lastSeen < 35000,
+      );
+      if (peer !== target) grants[peer] = g.attempt;
+    }
+    return {
+      address: next.endpoint.address,
+      targetAttempt: next.attempt,
+      access: { delegated: true, grants, manual: [], removed: {} },
     };
   }
   members(now = Date.now(), observed = '') {
@@ -60,6 +94,7 @@ export class RoomServer {
         ...(g.spki ? { spki: g.spki } : {}),
         ...(g.webDm ? { webDm: true } : {}),
         ...(g.browser ? { browser: true } : {}),
+        ...(g.handover ? { handover: true } : {}),
         ...(g.endpoint ? { endpoint: peerRoute(g.endpoint, observed) } : {}),
         name: g.name,
         ...(g.login ? { login: g.login, photo: g.photo } : {}),
@@ -144,11 +179,12 @@ export class RoomServer {
       this.attempts = this.attempts.filter(time => now - time < 60000);
       const rejoining = g !== undefined && g.state !== 'denied';
       const pending = this.pending.length;
+      const restoring = this.grants.get(peer) === attempt;
       check(
-        this.attempts.length < 20 &&
+        (restoring || this.attempts.length < 20) &&
           (rejoining || (pending < 32 && pending + this.members().length < 48)),
       );
-      this.attempts.push(now);
+      if (!restoring) this.attempts.push(now);
       g = {
         ...profile,
         received: g?.received ?? 0,
@@ -157,7 +193,7 @@ export class RoomServer {
         attempt,
         name,
         code,
-        state: remember || this.grants.get(peer) === attempt ? 'ok' : 'pending',
+        state: remember || restoring ? 'ok' : 'pending',
         remember,
       };
       this.guests.set(peer, g);
@@ -191,7 +227,7 @@ export class RoomServer {
         attempt,
         string(req.name, 40),
         code,
-        !browser && remember && !this.manualOnly.has(peer),
+        !browser && remember && !this.delegated && !this.manualOnly.has(peer),
         now,
         profileFields(req.profile),
       );
@@ -229,6 +265,7 @@ export class RoomServer {
         // A room client may only retract its own message. Private chats have two participants.
         if (!direct && m?.change) check(m.target?.startsWith(peer + ':'));
         if (!direct && observed && req.directPort) {
+          g.handover = !browser && req.handoverVersion === 1;
           g.noDM = req.noDM === true;
           g.webDm = !g.noDM && req.webDm === true;
           g.endpoint = endpoint({

@@ -17,17 +17,28 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     private val options=ctx.chatOptions()
     private val acceptDM=options.optBoolean("dm",true)
     private val receipts=options.optBoolean("receipts",true)
-    @Volatile private var roomDM=options.optBoolean("allowDM",true)
-    @Volatile private var roomLimit=options.optLong("fileMB",2048).coerceIn(0,2048)*1048576L
+    @Volatile var roomDM=saved?.optBoolean("roomDM",options.optBoolean("allowDM",true)) ?: options.optBoolean("allowDM",true)
+        private set
+    @Volatile var roomLimit=saved?.optLong("roomLimit", -1L)?.takeIf { it in 0..LIMIT } ?: (options.optLong("fileMB",2048).coerceIn(0,2048)*1048576L)
+        private set
     private val fileLimit get()=parent?.roomLimit ?: roomLimit
     private fun readReceipt()=if(receipts)db.position(local) else 0L
     private val profile=if(parent==null) ctx.getSharedPreferences("localProfile",0)
         .getString("user",null)?.let { JSONObject(it).apply { if(!options.optBoolean("photo",true))remove("photo") } } else null
-    val hosting = host.isEmpty()
+    @Volatile var hosting = host.isEmpty()
+        private set
+    private val legacyHost=saved!=null && hosting && !saved.optBoolean("groupSequence")
+    @Volatile var previousThrough=saved?.optLong("previousThrough") ?: 0L
+        private set
+    private val origins=ctx.getSharedPreferences("roomOrigins",0)
+    @Volatile private var original=saved?.optString("origin").orEmpty()
+    val origin get()=original.ifEmpty { ownerId }
+    private var routing=saved?.optString("routingOwner").orEmpty()
+    val routingOwner get()=routing.ifEmpty { ownerId }
     private val direct get() = parent != null
     private val dialogs = ConcurrentHashMap<String,Room>()
     private var relay:Relay?=null
-    private val mediaRelay = MediaRelay { peer -> member(peer)!=null }
+    private var mediaRelay = MediaRelay { peer -> member(peer)!=null }
     @Volatile private var supportsMedia=false
 
     private fun reserveMedia(peer:String,target:String,request:JSONObject,socket:java.net.Socket):JSONObject {
@@ -85,6 +96,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
     private fun allowed() = !stopped && (parent==null || parent.member(peerId)!=null)
     @Synchronized fun disconnect(peer:String) {
+        move?.let { cancel(it,"Состав комнаты изменился. Передача отменена.") }
         directory=JSONArray((0 until directory.length()).mapNotNull { directory.optJSONObject(it) }.filterNot { it.getString("id")==peer })
         toRestore.remove(peer)
         journal.peer(peer,false)
@@ -141,7 +153,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             dialogs[peer]=child
             return child
         }
-        val listener=ask("route",JSONObject().put("owner",ownerId).put("self",identity.id).put("other",peer)).getString("hostId")
+        val listener=ask("route",JSONObject().put("owner",routingOwner).put("self",identity.id).put("other",peer)).getString("hostId")
         val address=other.getJSONObject("endpoint")
         val child=Room(policy,ctx,identity,db,name,other.getString("name"),
             if(listener==identity.id) "" else address.getString("address"),address.getInt("port"),
@@ -243,7 +255,10 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
     val hotspot = Hotspot(ctx)
     private val transport = Transport(identity,ctx)
-    private val workers = Executors.newScheduledThreadPool(2)
+    private val workers = ScheduledThreadPoolExecutor(2).apply {
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+        removeOnCancelPolicy=true
+    }
     private val transfers = Executors.newScheduledThreadPool(2)
     private val trust = ctx.getSharedPreferences("trust",0)
     val attempt = saved?.getString("session") ?: UUID.randomUUID().toString()
@@ -282,11 +297,11 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         val first=unread().second
         return first>0 && position>=first && db.visible(local,key)!=null
     }
-    fun unread()=db.unread(local,hosting,identity.id)
+    fun unread()=db.unread(local,direct && hosting,identity.id)
     private var initialized=false
     @Synchronized private fun initializeReads(baseline:Long=0) {
         if(initialized)return
-        db.initialize(local,hosting,baseline)
+        db.initialize(local,direct && hosting,baseline)
         if(direct || hosting)rememberTitle()
         initialized=true
     }
@@ -383,7 +398,337 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     @Volatile var error = ""
     @Volatile var admitted = false
     @Volatile private var stopped = false
-    private val local get() = if(direct) "dm:"+parent!!.ownerId+roomId+peerId else (if (hosting) "server:" else "client:") + ownerId + roomId
+    private val local get() = if(direct) "dm:"+parent!!.origin+roomId+peerId else (if (identity.id==origin) "server:" else "client:") + origin + roomId
+    private fun latest()=if(direct && hosting)db.latest(local) else db.cursor(local)
+    private fun eventsAfter(cursor:Long,limit:Int):List<JSONObject>{
+        val column=if(direct)"rowid" else "seq"
+        return db.list(local,"$column > $cursor","$column LIMIT $limit").onEach {
+            if(!direct)it.put("row",it.getLong("seq"))
+        }
+    }
+    // The direct-chat listener survives a change of group server.
+    @Volatile private var serverTransport:Transport?=null
+    @Volatile private var move:Handover?=null
+    @Volatile private var retiring:Handover?=null
+    @Volatile private var moveNotice=""
+    private val moveLock=Any()
+    private fun canMove()= !direct && admitted && !stopped && phase=="connected" &&
+        browser==null && !mediaRelay.busy() && SessionService.phone?.busy()!=true &&
+        active.isEmpty() && outgoingFiles.isEmpty() && db.queued(local)==0L &&
+        dialogs.values.none { it.active.isNotEmpty() || it.outgoingFiles.isNotEmpty() }
+
+    fun handover(p:JSONObject) {
+        require(p.getString("session")==attempt && !direct && admitted && !stopped)
+        val action=p.getString("action")
+        if(action=="dismiss"){moveNotice="";return}
+        if(action=="offer"){
+            check(hosting && identity.id==p.getString("owner"))
+            if(!canMove()){
+                moveNotice="Завершите звонки и передачу файлов, затем повторите."
+                return
+            }
+            val h=Handover(UUID.randomUUID().toString(),p.getString("target"),latest(),p.getJSONObject("plan"))
+            synchronized(moveLock){ check(move==null);move=h;moveNotice="" }
+            workers.execute {
+                runCatching {
+                    h.inventory=db.inventory(local)
+                    check(h.latest==latest())
+                    notifyPeers()
+                }.onFailure { cancel(h,"История изменилась. Повторите передачу.") }
+            }
+            expire(h,90,"offer")
+            return
+        }
+        val h=checkNotNull(move)
+        require(h.id==p.getString("id"))
+        if(action=="cancel" && hosting){cancel(h,"Передача отменена");return}
+        synchronized(moveLock) {
+            check(move===h && !hosting && h.target==identity.id && h.phase=="offer")
+            if(action=="decline"){h.reply="declined";h.phase="preparing";wake();return}
+            check(action=="accept")
+            if(!canMove()){
+                moveNotice="Дождитесь синхронизации и завершите звонки и передачу файлов."
+                return
+            }
+            moveNotice=""
+            h.phase="preparing"
+            h.reply="preparing"
+            expire(h,610,"preparing")
+        }
+        wake()
+        workers.execute {
+            try { prepare(h) } catch(_:Exception) {
+                if(move===h){
+                    h.reply="failed"
+                    moveNotice="Не удалось подготовить историю, файлы или порт. Комната осталась на прежнем телефоне."
+                    wake()
+                }
+            }
+        }
+    }
+    private fun expire(h:Handover,seconds:Long,phase:String){
+        h.timeout?.cancel(false)
+        h.timeout=workers.schedule({
+            if(move===h && h.phase==phase)cancel(h,"Время ожидания истекло. Передача отменена.")
+        },seconds,TimeUnit.SECONDS)
+    }
+    private fun cancel(h:Handover,notice:String){
+        synchronized(moveLock){
+            if(move!==h || h.phase=="switching")return
+            move=null
+            if(notice.isNotEmpty())moveNotice=notice
+        }
+        h.close()
+        notifyPeers()
+        wake()
+    }
+    private fun prepare(h:Handover) {
+        check(latest()==h.latest)
+        val missing=mutableListOf<JSONObject>()
+        val inventory=db.inventory(local) { m ->
+            check(move===h && !stopped)
+            val f=file(m)
+            if(!f.isFile)missing.add(m)
+            else check(f.length()==m.getLong("size") && f.version()==m.getString("version"))
+        }
+        check(inventory.getString("inventory")==h.inventory!!.getString("inventory"))
+        check(missing.sumOf { it.getLong("size") } <= dir.usableSpace)
+        for(m in missing){
+            check(move===h && !stopped && latest()==h.latest)
+            val key=m.key()
+            download(key)
+            while(active.contains(key) && move===h && !stopped) Thread.sleep(150)
+            check(file(m).isFile)
+        }
+        synchronized(moveLock) {
+            check(move===h && !stopped && canMove() && latest()==h.latest)
+            val standby=Transport(identity,ctx)
+            h.listener=standby
+            h.relay=Relay()
+            h.port=standby.listen { link ->
+                val peer=link.peer()
+                if(hosting && serverTransport===standby)serve(link,peer)
+                else if(move===h && !stopped)acceptProbe(h,link,peer)
+            }
+            h.reply="ready"
+            h.phase="verifying"
+            expire(h,60,"verifying")
+        }
+        wake()
+    }
+    private fun acceptProbe(h:Handover,link:Link,peer:String){
+        val probe=link.read()
+        check(probe.optString("op")=="PROBE" && probe.optString("id")==h.id && probe.optString("roomId")==roomId)
+        check(peer==ownerId || (0 until directory.length()).any {directory.optJSONObject(it)?.optString("id")==peer})
+        link.send(JSONObject().put("ready",true).put("id",h.id).put("roomId",roomId))
+        if(peer!=ownerId)return
+        val request=link.read()
+        require(request.optString("op")=="PREPARE" && request.optString("id")==h.id)
+        val access=ask("handoverAccess",JSONObject().put("access",request.getJSONObject("access"))
+            .put("owner",peer).put("target",identity.id))
+        synchronized(moveLock){
+            check(!hosting && move===h && h.reply=="ready" && h.phase=="verifying" && canMove() && latest()==h.latest)
+            h.phase="switching"
+        }
+        try {
+            // Materialize and validate the new ACL before the old server steps down.
+            ask("handoverRole",JSONObject().put("access",access))
+            link.send(JSONObject().put("prepared",h.id))
+            val commit=link.read()
+            require(commit.optString("op")=="ACTIVATE" && commit.optString("id")==h.id)
+        } catch(e:Exception){
+            synchronized(moveLock) { h.phase="verifying";h.reply="failed" }
+            runCatching { ask("handoverRole",JSONObject()) }
+            wake()
+            throw e
+        }
+        synchronized(SessionService.Companion) {
+            synchronized(moveLock) {
+                check(SessionService.room===this && !hosting && move===h && h.reply=="ready" && !stopped && latest()==h.latest)
+                check(db.queued(local)==0L)
+                serverTransport=h.listener
+                relay=h.relay
+                h.listener=null
+                h.relay=null
+                changeRole(h,access)
+            }
+        }
+        link.send(JSONObject().put("active",h.id))
+    }
+
+    private fun changeRole(h:Handover,access:JSONObject?){
+        val promote=access!=null
+        val old=ownerId
+        original=origin
+        routing=routingOwner
+        previousThrough=h.latest
+        h.timeout?.cancel(false)
+        // A validated migration binds this device's existing local archive
+        // to the new endpoint. Never accept an archive key from the network.
+        origins.edit().putString(roomId+h.target,origin).apply()
+        // Only advance a pre-existing room pin, never create permanent trust
+        // for a one-time admission or copy device-level guest permissions.
+        if(trust.getString("room:"+roomId,null)==old)trust.edit().putString("room:"+roomId,h.target).apply()
+        ownerId=h.target
+        port=h.port
+        host=if(promote)"" else h.address
+        hosting=promote
+        status=if(promote)"Комната открыта" else "Подключаемся к новому серверу…"
+        phase=if(promote)"connected" else "connecting"
+        failures=0
+        latency=-1L
+        journal.save(this,true,access)
+        move=null
+        val members=directory
+        val nextName=(0 until members.length()).mapNotNull { members.optJSONObject(it) }
+            .firstOrNull { it.optString("id")==h.target }?.optString("name")
+        moveNotice=if(promote)"Теперь этот телефон ведёт комнату." else if(!nextName.isNullOrBlank())"Теперь комнату ведёт $nextName." else "Управление комнатой передано."
+        SessionService.discovery?.stop()
+        if(promote) runCatching { SessionService.discovery?.publish(this) }
+        wake()
+    }
+    private fun invitation(h:Handover,peer:String):JSONObject? {
+        if(h.inventory==null)return null
+        if(peer==h.target)return h.packet("offer")
+        if(h.phase=="verifying" && h.plan!!.getJSONObject("access").getJSONObject("grants").has(peer))
+            return h.packet("verifying")
+        return null
+    }
+    // Reached only after the regular v1 SYNC authorization for this peer.
+    private fun hostStep(link:Link,peer:String,req:JSONObject):JSONObject? {
+        val h=move ?: return null
+        if(!hosting || h.plan==null)return null
+        if(h.latest!=latest()){cancel(h,"В чате появились новые сообщения. Повторите передачу.");return null}
+        val response=req.optJSONObject("handoverStep") ?: return invitation(h,peer)
+        if(response.optString("token")!=h.id)return invitation(h,peer)
+        when(response.optString("state")){
+            "changed" -> cancel(h,"Состав комнаты изменился. Повторите передачу.")
+            "declined" -> cancel(h,"Участник отказался вести комнату.")
+            "failed" -> cancel(h,"Не удалось проверить связь или передать файлы. Сервер не изменился.")
+            "preparing" -> if(h.phase=="offer"){
+                h.phase="preparing"
+                expire(h,600,"preparing")
+            }
+            "ready" -> {
+                synchronized(moveLock){
+                    if(move!==h || h.phase=="switching")return null
+                    if(response.has("port") && h.phase!="verifying"){
+                        h.port=response.getInt("port")
+                        h.phase="verifying"
+                        expire(h,45,"verifying")
+                        notifyPeers()
+                    }
+                    if(h.phase=="verifying"){
+                        h.ready[peer]=link
+                        if(h.ready.size==h.plan.getJSONObject("access").getJSONObject("grants").length() && !h.checking){
+                            h.checking=true
+                            workers.execute { commit(h) }
+                        }
+                    }
+                }
+            }
+        }
+        return if(move===h)invitation(h,peer) else null
+    }
+    private fun commit(h:Handover) {
+        var switched=false
+        try {
+            h.checkEndpoint(transport,roomId){ link ->
+                val plan=ask("handoverPlan",JSONObject().put("owner",identity.id).put("target",h.target))
+                check(plan.toString()==h.plan.toString())
+                link.send(JSONObject().put("op","PREPARE").put("id",h.id).put("access",plan.getJSONObject("access")))
+                check(link.read().optString("prepared")==h.id)
+                check(ask("handoverPlan",JSONObject().put("owner",identity.id).put("target",h.target)).toString()==plan.toString())
+                synchronized(SessionService.Companion){
+                    synchronized(moveLock) {
+                        check(SessionService.room===this && hosting && move===h && canMove() && h.latest==latest())
+                        check(h.ready.values.all { it in endSubscribers && !it.socket.isClosed })
+                        h.phase="switching"
+                        retiring=h
+                        // Persist our demotion before authorizing another server.
+                        // A lost acknowledgement must never resurrect the old host.
+                        changeRole(h,null)
+                        switched=true
+                    }
+                }
+                link.send(JSONObject().put("op","ACTIVATE").put("id",h.id))
+                check(link.read().optString("active")==h.id)
+            }
+        } catch(_:Exception){
+            if(!switched){cancel(h,"Новый сервер недоступен или состав комнаты изменился. Передача отменена.");return}
+            moveNotice="Нет подтверждения от нового сервера. Восстанавливаем связь…"
+        }
+        if(switched && !stopped){
+            for((peer,link) in h.ready)if(peer!=h.target)runCatching {
+                link.send(JSONObject().put("op","MOVE").put("handover",h.packet("switching")))
+            }
+            h.redirect.countDown()
+            serverTransport?.close()
+            serverTransport=null
+            retiring=null
+            relay?.close()
+            relay=null
+            mediaRelay.close()
+            mediaRelay=MediaRelay { peer -> member(peer)!=null }
+            runCatching { ask("handoverRole",JSONObject()) }
+            if(!stopped)startClient()
+        }
+    }
+    private fun follow(packet:JSONObject) {
+        val p=ask("handoverPacket",packet)
+        synchronized(SessionService.Companion) {
+            synchronized(moveLock) {
+                val h=checkNotNull(move)
+                check(!hosting && SessionService.room===this && !stopped && h.reply=="ready" && h.target!=identity.id)
+                check(p.getString("phase")=="switching" && p.getString("id")==h.id && p.getString("target")==h.target &&
+                    h.address==p.getString("address") && h.port==p.getInt("port") && h.latest==p.getLong("latest"))
+                changeRole(h,null)
+            }
+        }
+    }
+    private fun guestStep(raw:JSONObject?){
+        if(hosting || stopped)return
+        if(raw==null){
+            move?.let { if(it.plan==null)cancel(it,when(it.reply){
+                "failed" -> moveNotice
+                "declined" -> ""
+                else -> "Передача управления отменена."
+            }) }
+            return
+        }
+        val p=ask("handoverPacket",raw)
+        val key=p.getString("id")
+        if(move?.id==key)return
+        val target=p.getString("target")
+        check(target!=ownerId && (0 until directory.length()).any { directory.optJSONObject(it)?.optString("id")==target })
+        val h=Handover(key,target,p.getLong("latest"))
+        val candidate=target==identity.id
+        if(candidate){
+            check(p.getString("phase")=="offer")
+            h.inventory=p
+        } else {
+            check(p.getString("phase")=="verifying")
+            h.phase="verifying"
+            h.address=p.getString("address")
+            h.port=p.getInt("port")
+        }
+        move?.let { cancel(it,"") }
+        synchronized(moveLock){
+            if(stopped || hosting)return
+            move=h
+            moveNotice=""
+        }
+        expire(h,if(candidate)95 else 60,h.phase)
+        if(!candidate) workers.execute {
+            h.reply=try {
+                check(canMove())
+                h.checkEndpoint(transport,roomId)
+                "ready"
+            }catch(_:Exception){"failed"}
+            wake()
+        }
+    }
+
     private fun code(peer: String) = hash((roomId+ownerId+peer).toByteArray()).take(10)
     fun start() {
         if(!direct) directPort=transport.listen(0) { acceptDirect(it) }
@@ -402,21 +747,29 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         if (hosting) {
             if(roomId.isEmpty()) roomId = UUID.randomUUID().toString()
             ownerId = identity.id
+            if(legacyHost)db.migrateHost(local)
             initializeReads()
             relay=Relay()
-            port = transport.listen(port) { serve(it,it.peer()) }
+            serverTransport=Transport(identity,ctx)
+            port = serverTransport!!.listen(port) { serve(it,it.peer()) }
             admitted = true
             status = "Комната открыта"
             phase="connected"
             journal.save(this)
-        } else workers.execute {
-            while (!stopped) {
+        } else startClient()
+    }
+    private class ServerMoved:IOException()
+    private fun startClient() {
+        workers.execute {
+            while (!stopped && !hosting) {
                 try {
                     if(failures>0)rediscover()
                     if(direct) peerLink("sync",::sync) else connect(::sync)
                     break
                 }
+                catch (_:ServerMoved) { continue }
                 catch (e:Exception) {
+                    if(hosting)break
                     if(ownerEnded){finishRemote();break}
                     if(stopped || phase=="closed" || phase=="rejected" || phase=="securityError") break
                     val changed = generateSequence<Throwable>(e) { it.cause }.any { it.message=="Ключ сервера изменился" }
@@ -484,7 +837,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         var more=false
         for((id,chat) in scopes.entries.sortedBy { it.key!=target }){
             val cursor=peer.cursors[id] ?: 0L
-            val rows=chat.db.list(chat.local,"rowid > $cursor","rowid LIMIT 20")
+            val rows=chat.eventsAfter(cursor,20)
             if(rows.size==20)more=true
             for(m in rows){
                 m.remove("reactions")
@@ -563,7 +916,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
     @Volatile private var browser:BrowserHost?=null
     @Synchronized fun enableWeb(enabled:Boolean){
-        check(hosting && !direct && admitted && !stopped)
+        check(hosting && !direct && admitted && !stopped && move==null)
         if(enabled && browser==null)browser=BrowserHost(this)
         if(!enabled)stopBrowser()
     }
@@ -708,6 +1061,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             if(req.getString("op")=="JOIN") req.put("name",title)
         }
         return ask("server",JSONObject()
+        .put("handover",if(!direct && req.optString("op")=="SYNC")move?.policy(peer) else null)
         .put("read",if(req.optString("op")=="SYNC")readReceipt() else 0)
         .put("noDM",!acceptDM).put("showPhoto",options.optBoolean("photo",true))
         .put("roomDM",roomDM).put("fileLimit",fileLimit)
@@ -716,7 +1070,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         .put("wake",dialogs.containsKey(peer))
         .put("endpoint",if(direct || link==null)null else JSONObject().put("port",directPort).put("address",link.socket.localAddress.hostAddress))
         .put("ownerId",ownerId).put("ownerName",name).put("title",title)
-        .put("latest",if(req.optString("op")=="SYNC") db.latest(local) else 0)
+        .put("latest",if(req.optString("op")=="SYNC") latest() else 0)
         .put("peer",peer).put("request",req).put("code",code(peer))
         .put("remember",trust.contains("guest:"+peer)))
     }
@@ -735,6 +1089,12 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         if(!direct) link.send(JSONObject().put("mediaRelay",true).put("roomId",roomId).put("hostId",identity.id).put("ownerId",ownerId))
         while(!stopped) {
             val raw=link.read()
+            if(!hosting) {
+                // Keep the last SYNC link alive until its redirect is flushed.
+                val migration=retiring
+                if(migration!=null && migration.ready[peer]===link) migration.redirect.await(15,TimeUnit.SECONDS)
+                return
+            }
             if(raw.has("webPeer")){serveWebPair(link,peer,raw);continue}
             val req=authorize(peer,raw,link)
             if(req.getString("op")=="REMOVED") {
@@ -757,7 +1117,8 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     events=raw.optBoolean("events")
                     supportsEnd=!direct && events && raw.optBoolean("roomEnd")
                     val answer=req.getJSONObject("reply").put("events",events)
-                    if(!direct && answer.optString("state")=="ok")answer.put("baseline",db.latest(local))
+                    if(!direct && answer.optString("state")=="ok")answer.put("baseline",latest())
+                        .put("routingOwner",routingOwner).put("previousThrough",previousThrough)
                     link.send(answer)
                 }
                 Op.SYNC -> {
@@ -770,7 +1131,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                     if(!direct) { directory=req.getJSONObject("room").getJSONArray("members"); lastRoster=now(); restoreDialogs() }
                     else if(firstSync)resumeFiles()
                     firstSync=false
-                    req.optJSONObject("message")?.let { save(it,1) }
+                    req.optJSONObject("message")?.let { save(it,1,requireHost=true) }
                     val pulse=raw.optLong("typing")
                     val old=typing[peer]
                     if(pulse>0) {
@@ -780,7 +1141,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                         }
                     } else if(typing.remove(peer)!=null)notifyPeers(link)
                     val after=req.getLong("after")
-                    val next=db.list(local,"rowid > $after","rowid LIMIT 1").firstOrNull()
+                    val next=eventsAfter(after,1).firstOrNull()
                     next?.remove("reactions")
                     val outgoing=req.getJSONObject("room")
                     // Legacy Android guests must not offer plaintext web dialogs.
@@ -788,7 +1149,8 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                         val list=outgoing.getJSONArray("members")
                         outgoing.put("members",JSONArray((0 until list.length()).map {list.getJSONObject(it)}.filterNot {it.optBoolean("browser")}))
                     }
-                    link.send(JSONObject().put("call",if(direct)nextCall() else null).put("typing",JSONArray(typingIds().filter { it!=peer })).put("message",next).put("room",outgoing).put("offers",relay?.take(peer)).put("webChats",JSONArray(bridges.keys.filter { it.startsWith(peer)||it.endsWith(peer) }.map { if(it.startsWith(peer))it.takeLast(64) else it.take(64) })))
+                    val handover=if(supportsEnd)hostStep(link,peer,req) else null
+                    link.send(JSONObject().put("handover",handover).put("call",if(direct)nextCall() else null).put("typing",JSONArray(typingIds().filter { it!=peer })).put("message",next).put("room",outgoing).put("offers",relay?.take(peer)).put("webChats",JSONArray(bridges.keys.filter { it.startsWith(peer)||it.endsWith(peer) }.map { if(it.startsWith(peer))it.takeLast(64) else it.take(64) })))
                 }
                 Op.GET -> {
                     val m=db.find(local,req.getString("key"))
@@ -823,7 +1185,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 receive(link,m,pos)
             }
             authorize()
-            save(m,1)
+            save(m,1,requireHost=true)
             link.send(JSONObject().put("pos",size).put("version",m.getString("version")))
         } finally { active.remove(key) }
     }
@@ -837,10 +1199,13 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         supportsMedia=hello.optBoolean("mediaRelay")
         ownerId = peer
         roomId = id
+        if(original.isEmpty())original=origins.getString(id+peer,null) ?: peer
         action(link)
     }
     private fun terminate(reason:String,label:String) {
         admitted=false
+        move?.close()
+        move=null
         phase=reason
         status=label
         search?.stop()
@@ -878,6 +1243,12 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             phase=if(admitted)"synchronizing" else "pending"
             if(admitted)status="Синхронизация…"
             if(admitted) {
+                if(!direct){
+                    val seed=answer.optString("routingOwner",ownerId)
+                    require(seed.matches(Regex("[a-f0-9]{64}")))
+                    routing=seed
+                    previousThrough=answer.optLong("previousThrough").coerceIn(0L,answer.optLong("baseline").coerceAtLeast(0L))
+                }
                 initializeReads(answer.optLong("baseline").coerceIn(0L,9007199254740991L))
                 if(requested && !direct)alert("approved")
                 requested=false
@@ -888,12 +1259,19 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             Thread.sleep(decision.getLong("delay"))
         }
         val responses=if(events)ArrayBlockingQueue<JSONObject>(1) else null
+        val redirect=java.util.concurrent.atomic.AtomicReference<JSONObject>()
         if(responses!=null) {
             link.socket.soTimeout=40000
             inbound.execute {
                 try {
                     while(!stopped) {
                         val packet=link.read()
+                        if(!direct && packet.optString("op")=="MOVE"){
+                            redirect.set(packet.getJSONObject("handover"))
+                            responses.offer(JSONObject())
+                            wake()
+                            return@execute
+                        }
                         if(!direct && packet.optString("op")=="ROOM_END") {
                             ownerEnded=true
                             responses.offer(JSONObject())
@@ -909,16 +1287,21 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 }
             }
         }
-        while(!stopped) {
+        while(!stopped && !hosting) {
+            redirect.get()?.let { follow(it);throw ServerMoved() }
             if(ownerEnded){finishRemote();return}
             check(allowed())
             val batch=ask("batch",JSONObject().put("read",readReceipt()).put("direct",direct).put("directPort",directPort)
                 .put("lan",link.socket.localAddress.hostAddress).put("attempt",attempt).put("after",db.cursor(local))
                 .put("queue",JSONArray(db.list(local,"seq=0","rowid LIMIT 100"))))
             batch.optJSONObject("file")?.let { transfer(it,true) }
+            if(!direct) batch.getJSONObject("request").put("handoverVersion",1)
+                .put("handover",move?.response())
             val start=now()
             link.send(batch.getJSONObject("request").put("call",if(direct)nextCall() else null).put("spki",if(!direct&&acceptDM)agreement?.spki else null).put("noDM",!acceptDM).put("webDm",!direct && acceptDM && agreement!=null).put("events",events).put("typing",if((typing[identity.id]?:0L)>now())1 else 0))
             val reply=if(responses==null)link.read() else responses.poll(15,TimeUnit.SECONDS) ?: throw java.net.SocketTimeoutException()
+            if(hosting)return
+            redirect.get()?.let { follow(it);throw ServerMoved() }
             if(ownerEnded){finishRemote();return}
             if(!reply.has("v"))throw EOFException()
             latency=now()-start
@@ -962,12 +1345,13 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 resumeFiles()
             }
             if(!direct) {restoreDialogs(); result.optJSONArray("tickets")?.let(::acceptTickets)}
+            if(!direct)guestStep(reply.optJSONObject("handover"))
             val m=result.optJSONObject("message")
             if(m==null) {
                 phase="connected"
                 status="В сети"
                 if(idle<10)idle++
-                pause(ask("idle",JSONObject().put("rounds",idle).put("events",events)).getLong("delay"))
+                pause(if(move!=null)500L else ask("idle",JSONObject().put("rounds",idle).put("events",events)).getLong("delay"))
             } else {
                 idle=0
                 if(direct) {
@@ -1080,9 +1464,15 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     private fun rememberTitle(){
         if(savedTitle!=title){db.title(local,title);savedTitle=title}
     }
-    private fun save(m:JSONObject,seq:Long){
+    private fun save(m:JSONObject,seq:Long,requireHost:Boolean=false,own:Boolean=false){
         if(direct && m.has("version"))require(withinLimit(m.getLong("size")))
-        val (inserted,removed)=db.save(local,m,seq,ownerId,direct)
+        // Only the pinned group server may replay historical moderator events.
+        val authority=if(!direct && !hosting && seq in 1..previousThrough)m.getString("sender") else ownerId
+        val (inserted,removed)=synchronized(moveLock){
+            check(!requireHost || hosting)
+            check(!own || move?.phase!="switching")
+            db.save(local,m,if(own && !hosting)0 else seq,authority,direct,hosting && !direct)
+        }
         if(!temporary && inserted!=-1L && !m.optBoolean("deleted") && admitted) {
             if(m.has("change"))alert("changed",JSONObject().put("key",m.getString("target")))
             else if(m.getString("sender")!=identity.id)
@@ -1169,7 +1559,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
                 }
                 val message=normalize(m)
                 check(admitted && !stopped)
-                save(message,if(hosting) 1 else 0)
+                save(message,if(hosting) 1 else 0,own=true)
                 wake()
             } catch (e:Exception) {
                 if(uri!=null || copy!=null) {
@@ -1186,13 +1576,15 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
             .put("phase",phase).put("admitted",admitted).put("code",code(identity.id)).put("port",port)
             .put("roomId",roomId).put("ownerId",ownerId).put("title",title).put("hotspot",hotspot.info)
         if(!admitted) return result
+        (retiring ?: move)?.let { result.put("handover",it.packet()) }
+        result.put("handoverNotice",moveNotice)
         browser?.let { result.put("webPort",it.port).put("webFingerprint",it.identity.certificateHash) }
         val (count,first)=unread()
         result.put("unread",count).put("firstUnread",first).put("read",db.position(local))
         result.put("muted",ctx.getSharedPreferences("alerts",0).getBoolean(local,false))
         result.put("archive",local)
         result.put("deviceId",identity.id).put("ownerName",name).put("members",directory)
-            .put("host",host).put("latest",if(hosting) db.latest(local) else db.cursor(local))
+            .put("host",host).put("latest",latest())
         if(direct) {
             result.put("peerId",peerId).put("route",route()).put("securityCode",sealedChat?.code ?: if(!webDialog)hash(pair(identity.id,peerId).toByteArray()).take(16).chunked(4).joinToString(" ") else null)
         } else {
@@ -1246,6 +1638,8 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
     }
     override fun close() {
         stopped=true
+        move?.close()
+        move=null
         phase="closed"
         stopBrowser()
         search?.stop()
@@ -1261,6 +1655,7 @@ class Room(val policy: (JSONObject)->JSONObject, val ctx: Context, val identity:
         wake()
         workers.shutdown()
         transfers.shutdownNow()
+        serverTransport?.close()
         transport.close()
         if(sealedChat!=null)ctx.cacheDir.listFiles()?.filter { it.name.startsWith("wire-"+attempt+"-") }?.forEach { it.delete() }
         if(temporary){ db.close();dir.listFiles()?.forEach { it.delete() };dir.delete() }

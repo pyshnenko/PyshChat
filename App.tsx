@@ -34,7 +34,7 @@ import { RoomHeader, RoomInfo } from './src/RoomHeader';
 import { routeLabel } from './src/direct';
 import { ChatList } from './src/ChatList';
 import { ChatThread } from './src/ChatThread';
-import { parseAddress } from './address';
+import { formatSize, parseAddress } from './address';
 
 import type { Guest, State, Target } from './src/types';
 import { call } from './src/runtime';
@@ -233,6 +233,34 @@ function Chat() {
     }
   }
   const room = state.session;
+  const move = room?.handover;
+  const offered =
+    move && move.phase === 'offer' && move.target === room?.deviceId
+      ? move.id
+      : undefined;
+  useEffect(() => {
+    if (offered) Keyboard.dismiss();
+  }, [offered]);
+  const transfer = (action: string, target?: string) =>
+    run('handover', {
+      action,
+      target,
+      session: room?.session,
+      owner: room?.ownerId,
+      id: move?.id,
+    });
+  const lastOwner = React.useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (
+      room?.ownerId &&
+      lastOwner.current &&
+      lastOwner.current !== room.ownerId
+    ) {
+      toggle(false);
+      qr(undefined);
+    }
+    lastOwner.current = room?.ownerId;
+  }, [room?.ownerId]);
   const phone = useAndroidCalls(state, locked, text =>
     ToastAndroid.show(text, ToastAndroid.LONG),
   );
@@ -534,6 +562,67 @@ function Chat() {
                 </View>
               ) : null}
               {room.error ? <Text style={s.warn}>{room.error}</Text> : null}
+              {move && room.admitted ? (
+                <View style={s.card}>
+                  {offered ? (
+                    <>
+                      <Text style={s.label}>Принять управление комнатой?</Text>
+                      {room.handoverNotice ? (
+                        <Text style={s.warn}>{room.handoverNotice}</Text>
+                      ) : null}
+                      <Text style={s.text}>
+                        Этот телефон будет обслуживать комнату и принимать
+                        заявки.
+                        {move.bytes
+                          ? ' Недостающие файлы загрузятся по локальной сети. Всего вложений: ' +
+                            formatSize(move.bytes) +
+                            '.'
+                          : ''}
+                      </Text>
+                      <View style={s.row}>
+                        <Button
+                          label="Принять"
+                          onPress={() => transfer('accept')}
+                        />
+                        <Button
+                          label="Отказаться"
+                          subtle
+                          onPress={() => transfer('decline')}
+                        />
+                      </View>
+                    </>
+                  ) : (
+                    <View style={s.row}>
+                      <Text style={[s.label, s.fill]}>
+                        {move.phase === 'offer'
+                          ? 'Ожидаем согласия: ' +
+                            (room.members.find(m => m.id === move.target)
+                              ?.name ?? 'участник') +
+                            '…'
+                          : move.phase === 'preparing'
+                          ? 'Проверяем историю и вложения…'
+                          : move.phase === 'switching'
+                          ? 'Переключаем сервер…'
+                          : 'Проверяем связь с новым сервером…'}
+                      </Text>
+                      {room.hosting ? (
+                        <Button
+                          label="Отменить"
+                          subtle
+                          onPress={() => transfer('cancel')}
+                        />
+                      ) : null}
+                    </View>
+                  )}
+                </View>
+              ) : room.handoverNotice ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => transfer('dismiss')}
+                >
+                  <Text style={s.text}>{room.handoverNotice} ×</Text>
+                </Pressable>
+              ) : null}
               {room.phase === 'closed' ||
               room.phase === 'securityError' ||
               room.phase === 'rejected' ? (
@@ -638,6 +727,7 @@ function Chat() {
                           {!selected ? (
                             <RoomInfo
                               room={room}
+                              transfer={id => transfer('offer', id)}
                               remove={id =>
                                 run('removeMember', {
                                   session: room.session,

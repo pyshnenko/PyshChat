@@ -94,7 +94,7 @@ for (const upgrade of [false, true]) {
   assert.equal(read().data, 'hello');
   add.run('room', 'B:2', 'edit', 0, 1, 'B:1');
   db.prepare(sql('UPDATE chat SET data=? WHERE')).run('edited', 'room', 'B:1');
-  db.prepare(sql('UPDATE chat SET seq=')).run(17, 'room', 'B:1');
+  db.prepare(sql('UPDATE chat SET seq=?')).run(17, 'room', 'B:1');
   assert.equal(read().data, 'edited');
   assert.equal(quote.get('room', 'B:1').data, 'edited');
   assert.equal(read().seq, 17);
@@ -125,7 +125,7 @@ for (const upgrade of [false, true]) {
   assert.equal(queue.all().length, 100);
   for (const [i, row] of queue.all().entries()) {
     assert.equal(row.data, 'queued');
-    db.prepare(sql('UPDATE chat SET seq=')).run(i + 1, 'offline', row.k);
+    db.prepare(sql('UPDATE chat SET seq=?')).run(i + 1, 'offline', row.k);
   }
   assert.equal(queue.all().length, 0);
   db.exec(sql('CREATE TABLE reads'));
@@ -225,6 +225,22 @@ for (const upgrade of [false, true]) {
   marker.run('marker', 'a', 'b:5');
   assert.equal(page('', 'привет').length, 0);
   assert.equal(page('', '', first.at(-1).rowid)[0].rowid, second[0].rowid);
+  add.run('legacy', 'A:1', 'initial host', 1, 0, null);
+  add.run('candidate', 'A:1', 'synced copy', 93, 0, null);
+  add.run('legacy', 'A:2', 'last event', 1, 0, null);
+  db.prepare(sql('UPDATE chat SET seq=rowid')).run('legacy');
+  assert.equal(
+    db
+      .prepare(
+        "SELECT count(*) AS n FROM chat WHERE room='legacy' AND seq<>rowid",
+      )
+      .get().n,
+    0,
+  );
+  assert.equal(
+    db.prepare("SELECT max(seq) AS n FROM chat WHERE room='candidate'").get().n,
+    93,
+  );
   db.close();
 }
 console.log(

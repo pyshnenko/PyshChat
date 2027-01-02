@@ -98,7 +98,8 @@ export function ChatFeed({
   const width = Math.min(screenWidth * 0.68, 360);
   const visible = useRef(0);
   const focused = useRef(true);
-  const { session, hosting } = room;
+  const { session } = room;
+  const hosting = room.hosting && !!room.peerId;
   const boundary = useRef(room.firstUnread);
   const update = useCallback(() => {
     const active =

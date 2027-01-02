@@ -138,20 +138,41 @@ class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(cont
         .put("name",m.getString("name")).put("messageId",m.getString("messageId"))
         .put("text","Сообщение удалено").put("deleted",true)
 
+    // Legacy group hosts used rowid as the network cursor. After a move the
+    // same SQLite row can have a different rowid on every device.
+    fun migrateHost(room:String) {
+        writableDatabase.execSQL("UPDATE chat SET seq=rowid WHERE room=?",arrayOf(room))
+    }
+    fun inventory(room:String, visit:(JSONObject)->Unit={}):JSONObject {
+        val md=java.security.MessageDigest.getInstance("SHA-256")
+        var bytes=0L
+        readableDatabase.rawQuery("SELECT seq,k,data FROM chat WHERE room=? AND seq>0 ORDER BY seq",arrayOf(room)).use {
+            while(it.moveToNext()){
+                val m=JSONObject(it.getString(2))
+                md.update((it.getLong(0).toString()+":"+it.getString(1)+":"+m.optBoolean("deleted")+":"+m.optString("version")+"\n").toByteArray())
+                if(m.has("version")){
+                    bytes+=m.getLong("size")
+                    visit(m)
+                }
+            }
+        }
+        return JSONObject().put("inventory",digest(md.digest())).put("bytes",bytes)
+    }
     // Atomically append an event and project it onto its original. Echoes only acknowledge:
     // replaying an older edit must not overwrite a newer change or resurrect a deletion.
-    @Synchronized fun save(room:String,m:JSONObject,seq:Long,owner:String,direct:Boolean):Pair<Long,JSONObject?> {
+    @Synchronized fun save(room:String,m:JSONObject,seq:Long,owner:String,direct:Boolean,groupHost:Boolean):Pair<Long,JSONObject?> {
         val db=writableDatabase
         db.beginTransaction()
         try {
             val key=m.key()
             val target=if(m.has("change") || m.has("interaction"))m.getString("target") else null
             val hidden=if(target!=null || m.optBoolean("deleted"))1 else 0
+            val sequence=if(groupHost)cursor(room)+1 else seq
             val inserted=db.compileStatement("INSERT OR IGNORE INTO chat(room,k,data,seq,hidden,target) VALUES(?,?,?,?,?,?)").use {
                 it.bindString(1,room)
                 it.bindString(2,key)
                 it.bindString(3,m.toString())
-                it.bindLong(4,seq)
+                it.bindLong(4,sequence)
                 it.bindLong(5,hidden.toLong())
                 if(target==null)it.bindNull(6) else it.bindString(6,target)
                 it.executeInsert()
@@ -203,7 +224,7 @@ class History(context: Context, temporary:Boolean=false) : SQLiteOpenHelper(cont
                 }
             }
             db.setTransactionSuccessful()
-            return inserted to removed
+            return (if(groupHost && inserted!=-1L)sequence else inserted) to removed
         } finally { db.endTransaction() }
     }
     fun list(room: String, condition: String = "1", order: String = "rowid DESC LIMIT 100"): List<JSONObject> =

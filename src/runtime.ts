@@ -3,6 +3,7 @@ import { profileFields } from './profile';
 import { notificationPreview, shouldAlert } from './notifications';
 import { AppState, DeviceEventEmitter, NativeModules } from 'react-native';
 import { directHost } from './direct';
+import { handoverPacket, handoverStep, transferAccess } from './handover';
 import { RoomServer } from './server';
 import { incoming, joinResult, nextBatch, retry } from './client';
 import {
@@ -41,6 +42,27 @@ export function markRead(session: string, row: number) {
 function control(kind: string, session: string, raw: unknown) {
   const data = record(raw);
   switch (kind) {
+    case 'handoverPacket':
+      return handoverPacket(data);
+    case 'handoverAccess':
+      return transferAccess(
+        data.access,
+        fingerprint(data.owner),
+        fingerprint(data.target),
+      );
+    case 'handoverPlan': {
+      const server = servers.get(session);
+      check(server);
+      return server.handover(
+        fingerprint(data.owner),
+        session,
+        fingerprint(data.target),
+      );
+    }
+    case 'handoverRole':
+      if (data.access) servers.set(session, new RoomServer(data.access));
+      else servers.delete(session);
+      return {};
     case 'route':
       return {
         hostId: directHost(
@@ -108,6 +130,15 @@ function control(kind: string, session: string, raw: unknown) {
       };
       return {
         ...decision,
+        ...(data.handover && !direct && !data.browser
+          ? {
+              handoverStep: handoverStep(
+                data.handover,
+                fingerprint(data.peer),
+                data.request,
+              ),
+            }
+          : {}),
         room: {
           roomDM: data.roomDM !== false,
           fileLimit: data.fileLimit,
@@ -212,6 +243,16 @@ export async function call(
   const session =
     action === 'decide' && data.session ? id(data.session) : current;
   const server = session ? servers.get(session) : undefined;
+  if (action === 'handover' && data.action === 'offer') {
+    check(session && server && session === data.session);
+    const plan = server.handover(
+      fingerprint(data.owner),
+      session,
+      fingerprint(data.target),
+    );
+    await api.command('handover', JSON.stringify({ ...data, plan }));
+    return {};
+  }
   const persist = async (s: RoomServer) =>
     api.command('access', JSON.stringify({ session, access: s.snapshot() }));
   if (action === 'removeMember') {
